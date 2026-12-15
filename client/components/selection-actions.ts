@@ -269,6 +269,26 @@ function readSelection(): Snapshot | null {
   return { text, isCode, canAddToChat, rects, element, surface, endSurface, scope: crossScope ?? scopeOf(surface), blocks };
 }
 
+// Chromium copies the visual gap between React Native Web blocks as one newline.
+// Use the selected slices, including partial first and last paragraphs.
+function replyParagraphs({ blocks }: Snapshot): string | null {
+  if (!blocks || blocks.length < 2 || !blocks.every(({ scope, element }) =>
+    scope.kind === "assistant_message" && element.getAttribute("data-bcparagraph") !== null)) return null;
+  return blocks.map((block) => block.text).join("\n\n");
+}
+
+function copyReplyParagraphs(event: ClipboardEvent) {
+  if (event.defaultPrevented || !event.clipboardData) return;
+  const snapshot = readSelection();
+  const text = snapshot && replyParagraphs(snapshot);
+  if (!text) return;
+  // Supply plain text only so rich editors cannot collapse the block boundaries.
+  event.clipboardData.setData("text/plain", text);
+  event.preventDefault();
+}
+
+let copyListeners = 0;
+
 type Field = HTMLTextAreaElement | HTMLInputElement;
 
 function fieldOf(marked: Element): Field | null {
@@ -821,7 +841,7 @@ function createBar(actions: BarActions, standalone = false, original = ""): Bar 
   const copyButton = makeButton(null, "Copy", "copy", (button) => {
     const snapshot = actions.snapshot();
     if (!snapshot) return;
-    void copyText(snapshot.text);
+    void copyText(replyParagraphs(snapshot) ?? snapshot.text);
     flash(button, "Copied");
   });
   copyButton.classList.add("selection-action");
@@ -1360,7 +1380,7 @@ export function selectionMenuTarget(point: { x: number; y: number }, details?: {
   }
   const canTranslate = snapshot.scope && translationOffered() && (controller || details);
   return {
-    text: details ? String(window.getSelection()) : snapshot.text,
+    text: details ? String(window.getSelection()) : replyParagraphs(snapshot) ?? snapshot.text,
     quote: !details && snapshot.canAddToChat ? () => insertIntoComposer(snapshot.text, snapshot.element, false) : null,
     translate: canTranslate ? () => {
       const live = controller ?? (controller = startController());
@@ -1752,6 +1772,15 @@ function startController(): Controller {
  * so the calls are reference counts rather than instances.
  */
 export function useSelectionActions(tokens: ExtendedThemeTokens, enabled: boolean): void {
+  // Keyboard copy also works when the floating toolbar is disabled.
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof document === "undefined") return;
+    if (++copyListeners === 1) document.addEventListener("copy", copyReplyParagraphs);
+    return () => {
+      if (--copyListeners === 0) document.removeEventListener("copy", copyReplyParagraphs);
+    };
+  }, []);
+
   useEffect(() => {
     if (Platform.OS !== "web" || typeof document === "undefined" || !enabled) return;
     const active = controller ?? (controller = startController());

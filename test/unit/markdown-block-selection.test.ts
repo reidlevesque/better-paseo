@@ -79,6 +79,7 @@ describe("web Markdown block boundaries", () => {
     render("First paragraph.\n\nSecond paragraph.");
     const blocks = renderer!.root.findAll((node) => node.type === "span" && node.props["data-bcblock"] === "");
     expect(blocks).toHaveLength(2);
+    expect(blocks.map((node) => node.props["data-bcparagraph"])).toEqual(["", ""]);
     expect(blocks.map((node) => node.props.style.display)).toEqual(["contents", "contents"]);
   });
 });

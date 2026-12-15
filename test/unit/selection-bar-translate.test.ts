@@ -87,7 +87,7 @@ const tokens = buildThemeTokens({
   foreground: "#1b1b1f", foregroundMuted: "#6b6b75", accent: "#3b6fe0",
   accentForeground: "#ffffff", statusSuccess: "#1f8a5b", statusWarning: "#a36a00", statusDanger: "#d23c3c",
 });
-function Actions() { useSelectionActions(tokens, true); return null; }
+function Actions({ enabled = true }: { enabled?: boolean }) { useSelectionActions(tokens, enabled); return null; }
 
 let renderer: ReturnType<typeof TestRenderer.create> | undefined;
 let page: EventTarget & { innerWidth: number; innerHeight: number };
@@ -237,6 +237,37 @@ describe("selection bar Translate", () => {
     expect(button("Copy")).toBeDefined();
     expect(button("Translate")!.hidden).toBe(true);
   });
+  it.each([true, false])("copies only selected reply paragraphs with the toolbar enabled: %s", (enabled) => {
+    act(() => renderer!.update(React.createElement(Actions, { enabled })));
+    const root = surface({ agentId: "agent-1", kind: "assistant_message", streaming: false });
+    const nodes = ["prefix First", "Second", "Third suffix"].map((text) => {
+      const block = new ElementMock();
+      block.dataset.bcblock = "";
+      block.setAttribute("data-bcparagraph", "");
+      root.appendChild(block);
+      const node = new ElementMock();
+      node.nodeType = 3;
+      node.textContent = text;
+      block.appendChild(node);
+      return node;
+    });
+    selected = { text: "First\nSecond\nThird", node: nodes[2]!, focus: nodes[0]!, textNodes: nodes, startOffset: 7, endOffset: 5 };
+    const setData = vi.fn();
+    const dispatchCopy = () => doc.dispatchEvent(Object.assign(new Event("copy", { cancelable: true }), { clipboardData: { setData } }));
+    expect(dispatchCopy()).toBe(false);
+    expect(setData).toHaveBeenCalledWith("text/plain", "First\n\nSecond\n\nThird");
+    if (enabled) {
+      doc.dispatchEvent(new Event("selectionchange"));
+      vi.advanceTimersByTime(0);
+      button("Copy")!.click();
+      expect(copy).toHaveBeenCalledWith("First\n\nSecond\n\nThird");
+    }
+    // A selection containing a non-paragraph block keeps the browser's copy.
+    nodes[1]!.parentElement!.toggleAttribute("data-bcparagraph", false);
+    expect(dispatchCopy()).toBe(true);
+    expect(setData).toHaveBeenCalledTimes(1);
+  });
+
   it.each([false, true])("preserves paragraph boundaries within one message (reverse: %s)", async (reverse) => {
     call.mockResolvedValueOnce(done("第一段")).mockResolvedValueOnce(done("第二段"));
     const root = surface({ agentId: "agent-1", kind: "assistant_message", streaming: false });

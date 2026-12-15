@@ -65,7 +65,11 @@ function MdBlockBody({ raw, open, first, leading, openingRuleMargin, replyAction
       {replyAction}
     </View> : null}
   </View> : content;
-  if (Platform.OS === "web") return <span data-bcblock="" style={{ display: "contents" }}>{framed}</span>;
+  if (Platform.OS === "web") {
+    const paragraph = tokens.some((token) => token.type === "paragraph") &&
+      tokens.every((token) => token.type === "paragraph" || token.type === "space");
+    return <span data-bcblock="" data-bcparagraph={paragraph ? "" : undefined} style={{ display: "contents" }}>{framed}</span>;
+  }
   return <>{framed}</>;
 }
 
