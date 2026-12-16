@@ -968,6 +968,60 @@ describe("Tasks archive control", () => {
     expect(control().pending("parent")).toBe(false);
   });
 
+  /** A board whose task lives in a non-worktree workspace with no terminal and no other agent. */
+  async function mountWorkspaceArchive(archive: () => Promise<{ archivedAt: string }>, workspaceArchive: () => Promise<{ error: string | null }>) {
+    const workspaces = { ref: vi.fn((_id: string) => ({
+      refresh: async () => ({ id: "ws", workspaceKind: "local_checkout", archivingAt: null, pinnedAt: null }),
+      terminals: { list: async () => ({ entries: [] }) },
+      archive: workspaceArchive,
+    })) };
+    const list = vi.fn().mockResolvedValue({ entries: [], pageInfo: { hasMore: false, nextCursor: null } });
+    const paseo = { agents: { ref: vi.fn((_id: string) => ({ archive })), list }, workspaces } as unknown as Parameters<typeof useArchiveControl>[0]["paseo"];
+    let control: ArchiveControl | null = null;
+    function Probe() {
+      control = useArchiveControl({ paseo });
+      return null;
+    }
+    await act(async () => {
+      renderer = TestRenderer.create(React.createElement(Probe));
+    });
+    return { control: () => control!, workspaces };
+  }
+
+  it("archives the workspace the task leaves empty, after the task", async () => {
+    const order: string[] = [];
+    const archive = vi.fn(async () => { order.push("task"); return { archivedAt: "now" }; });
+    const workspaceArchive = vi.fn(async () => { order.push("workspace"); return { error: null }; });
+    const { control, workspaces } = await mountWorkspaceArchive(archive, workspaceArchive);
+    await act(async () => { control().press("done-1", undefined, undefined, undefined, "ws"); for (let i = 0; i < 12; i++) await Promise.resolve(); });
+    expect(workspaces.ref).toHaveBeenCalledWith("ws");
+    expect(order).toEqual(["task", "workspace"]);
+    expect(control().pending("done-1")).toBe(false);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it("leaves the workspace alone when none is given, or when the task was not archived", async () => {
+    const workspaceArchive = vi.fn().mockResolvedValue({ error: null });
+    const given = await mountWorkspaceArchive(vi.fn().mockResolvedValue({ archivedAt: "now" }), workspaceArchive);
+    await act(async () => { given.control().press("done-1"); for (let i = 0; i < 12; i++) await Promise.resolve(); });
+    expect(given.workspaces.ref).not.toHaveBeenCalled();
+    await act(async () => renderer?.unmount());
+    const failed = await mountWorkspaceArchive(vi.fn().mockRejectedValue(new Error("socket closed")), workspaceArchive);
+    await act(async () => { failed.control().press("done-1", undefined, undefined, undefined, "ws"); for (let i = 0; i < 12; i++) await Promise.resolve(); });
+    expect(failed.workspaces.ref).not.toHaveBeenCalled();
+    expect(workspaceArchive).not.toHaveBeenCalled();
+    expect(mocks.toastError).toHaveBeenLastCalledWith("Could not archive: socket closed");
+  });
+
+  it("says the task is archived when only its workspace could not be", async () => {
+    const workspaceArchive = vi.fn().mockResolvedValue({ error: "workspace is busy" });
+    const { control } = await mountWorkspaceArchive(vi.fn().mockResolvedValue({ archivedAt: "now" }), workspaceArchive);
+    await act(async () => { control().press("done-1", undefined, undefined, undefined, "ws"); for (let i = 0; i < 12; i++) await Promise.resolve(); });
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError).toHaveBeenLastCalledWith("The task is archived, but its workspace could not be archived: workspace is busy");
+    expect(control().pending("done-1")).toBe(false);
+  });
+
   it("asks before archiving all subtasks", async () => {
     const archive = vi.fn().mockResolvedValue({ archivedAt: "now" });
     mocks.platform.OS = "ios";

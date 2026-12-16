@@ -34,7 +34,7 @@ import { DesktopBoard } from "../../client/tasks/board/desktop-board";
 import { PhoneBoard } from "../../client/tasks/board/phone-board";
 import { EMPTY_PARAMS, resetBoardSessions } from "../../client/tasks/board/params";
 import { BOARD_STRINGS } from "../../client/tasks/board/strings";
-import { pressStillOnBoard, pressedTaskApi, type BoardController, type BoardLayoutHandlers } from "../../client/tasks/board/use-board";
+import { ownWorkspace, pressStillOnBoard, pressedTaskApi, type BoardController, type BoardLayoutHandlers } from "../../client/tasks/board/use-board";
 import { setHostApi } from "../../client/tasks/data/route-owner";
 import { selectedCard, selectionReady, useSelectionGone, type SelectionSource } from "../../client/tasks/board/selected-card";
 import { useParentTitle } from "../../client/tasks/board/details-sidebar";
@@ -254,6 +254,18 @@ describe("the daemon a press acts on", () => {
     // Unless another host's task shows under its id now: this host's copy is hidden.
     expect(pressStillOnBoard(board(card(STUDIO)), "task-1", undefined)).toBe(false);
     expect(pressStillOnBoard(board(card(STUDIO)), "task-1", OWN)).toBe(false);
+  });
+
+  it("names a workspace to archive with the task only for the board's own task", () => {
+    const inWorkspace = (host?: TaskHost) => ({ ...card(host), location: { workspaceId: "ws" } }) as TaskCard;
+    expect(ownWorkspace(board(inWorkspace()), "task-1", undefined)).toBe("ws");
+    expect(ownWorkspace(board(inWorkspace(OWN)), "task-1", OWN)).toBe("ws");
+    // Another host's task, or this host's hidden behind another host's under the id: the workspace stays.
+    expect(ownWorkspace(board(inWorkspace(STUDIO)), "task-1", STUDIO)).toBeUndefined();
+    expect(ownWorkspace(board(inWorkspace(STUDIO)), "task-1", undefined)).toBeUndefined();
+    // Off the board, or with no workspace: nothing to archive.
+    expect(ownWorkspace(board(), "task-1", undefined)).toBeUndefined();
+    expect(ownWorkspace(board({ ...card(), location: { workspaceId: null } } as TaskCard), "task-1", undefined)).toBeUndefined();
   });
 });
 

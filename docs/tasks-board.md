@@ -253,7 +253,7 @@ provider 内部的 subagent（Claude Code 的 Agent 工具、Codex、OMP 和 Pi 
 | 连同子任务一起停止 | 父卡片停止按钮的下拉项（仅停止此任务 / 连同子任务一起停止） | 一次 RPC 传入父和运行中、待输入的直接子任务，服务端逐个停止 | 有运行中或待输入子任务的父卡片 | 已做 |
 | 批准或拒绝权限 | 卡片内嵌权限请求摘要 + 按钮 | `agents.ref(id).respondToPermission({ requestId, response })` | 待输入 | 已做 |
 | 标为已读 | 卡片上停止的位置（桌面悬停时出现，触屏常驻，手机在卡片的操作行）、右键菜单 | 插件服务端 RPC `tasks.read`，经自己的 daemon 连接调 `DaemonClient.clearAgentAttention`，和在 Paseo 里打开 tab 的效果一样；`tasks.reads` 记下已读，agent 开始新一轮前卡片留在已完成列 | 待查看 | 已做 |
-| 归档 | 桌面卡片的悬停按钮、手机卡片操作栏、右键菜单、详情头部、手机 sheet 操作栏 | `agents.ref(id).archive()`，和 Paseo 自己的归档一样，不经插件服务端 | 已完成 | 已做 |
+| 归档 | 桌面卡片的悬停按钮、手机卡片操作栏、右键菜单、详情头部、手机 sheet 操作栏 | `agents.ref(id).archive()`，和 Paseo 自己的归档一样，不经插件服务端。Paseo 归档最后一个 agent 时不会归档工作区，所以看板本机的任务归档成功后，如果这个任务是工作区里唯一的 agent，再用 `workspaces.ref(id).archive()` 归档工作区（`client/tasks/actions/archive-workspace.ts`）。以下情况工作区保留：是 worktree（归档会删掉 worktree 目录）、已固定、是后台工作区、正在归档、还有终端、还有别的 agent（已归档的也算：恢复工作区时 daemon 会把归档前 60 秒内归档的 agent 一起恢复）。provider 已不再注册的 agent 不在 daemon 的列表里，不算在内。带子任务一起归档时也只看被按下的任务的工作区。其他 host 的任务只归档 agent。取消归档会先恢复工作区；工作区被归档后，只能在任务所属 host 的看板上取消归档 | 已完成 | 已做 |
 | 取消归档 | 本身已归档的卡片上「打开 tab」的位置、详情头部、手机操作栏、右键菜单、子任务详情的父任务行 | 插件服务端 RPC `tasks.unarchive`：先 `paseo agent inspect` 确认已归档（reload 会打断运行中的 agent），再 `paseo agent reload <id>` | 已归档列 | 已做 |
 | 复制 | 点按模型、分支、文件夹、路径 pill；右键菜单复制会话 ID、标题、workspace 名、项目名 | 宿主的 `copyText` | 所有卡片 | 已做 |
 | 追加一条指令 | 卡片更多菜单里的输入框 | `agents.ref(id).send(text)` | 待查看、已完成 | 未做 |
@@ -341,7 +341,7 @@ flowchart LR
 | 单张卡片的实时状态 | 不用 `useAgent`，全部来自列表订阅的推送 | 客户端 |
 | 跳转 | `props.navigation.openAgent({ agentId })`；本身已归档的任务不调用（不能 pin，见「已归档列」） | 客户端 |
 | 权限处理 | `paseo.agents.ref(id).respondToPermission(...)` | 客户端 |
-| 归档 | `paseo.agents.ref(id).archive()` | 客户端 |
+| 归档 | `paseo.agents.ref(id).archive()`；本机任务随后 `paseo.workspaces.ref(id)` 的 `refresh` / `terminals.list` / `archive` 和 `paseo.agents.list`（见上表「归档」行） | 客户端 |
 | 模型与思考等级名称 | `paseo.providers.listModels(provider)` | 客户端 |
 | Agent 筛选的选项 | `paseo.providers.snapshot()` 加 `providers.subscribe`：列出 Paseo 里所有已启用（`enabled !== false`）的 provider，没有卡片的计数为 0；停用了但还有卡片的 provider 也保留。宿主没有 snapshot 时退回到只列卡片上出现过的 provider | 客户端 |
 | 停止 | 插件 RPC `tasks.stop` → `execCommand(PASEO_CLI, ["agent", "stop", id, "--json"])`；`tasks.capabilities` 报告能否停止、能否标为已读；`tasks.stopped` 返回手动停止记录 | 服务端 |

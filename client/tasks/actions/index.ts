@@ -9,6 +9,7 @@ import { useTasksLanguage, type TasksLanguage } from "../i18n";
 import { confirmDialog } from "../../components/confirm-dialog";
 import { activeStopChildren, stopTargets } from "./stop-targets";
 import { archiveScope, type ArchiveScope } from "./archive-scope";
+import { archiveEmptiedWorkspace } from "./archive-workspace";
 import { ownerApi } from "../data/route-owner";
 
 /** One permission button the card draws. `open` jumps to the tab instead of answering. */
@@ -880,16 +881,20 @@ export interface ArchiveControl {
   pending(agentId: string, owner?: PaseoApi): boolean;
   /** `owner`: the daemon that runs the task, taken when it was pressed (the all-hosts board); else the control's API decides now. */
   /** `stillOn`: whether the task pressed is still the one to archive, asked again once a confirmation is given. */
-  press(agentId: string, scope?: ArchiveScope, owner?: PaseoApi, stillOn?: () => boolean): void;
+  /** `workspaceId`: the task's workspace on the board's own host, archived after the task when the task was its only agent (`archiveEmptiedWorkspace`). */
+  press(agentId: string, scope?: ArchiveScope, owner?: PaseoApi, stillOn?: () => boolean, workspaceId?: string): void;
 }
 
 /** The daemon archives at once; past this the request has failed. */
 const ARCHIVE_TIMEOUT_MS = 15_000;
+/** A workspace archive closes what the workspace runs first; past this the request has failed. */
+const WORKSPACE_ARCHIVE_TIMEOUT_MS = 60_000;
 
 /**
  * One archive controller for the whole board, through the host's own client
  * (`agents.ref(id).archive()`, Paseo's "Archive"). The card leaves the done
- * lane with the agent's update; a failure is an error toast.
+ * lane with the agent's update; a failure is an error toast. A workspace that
+ * held only the task is archived after it, unless it is a worktree.
  */
 export function useArchiveControl(options: {
   paseo: PaseoApi;
@@ -926,7 +931,7 @@ export function useArchiveControl(options: {
     setPendingIds(next);
   }, []);
 
-  const press = useCallback((agentId: string, scope?: ArchiveScope, owner?: PaseoApi, stillOn?: () => boolean) => {
+  const press = useCallback((agentId: string, scope?: ArchiveScope, owner?: PaseoApi, stillOn?: () => boolean, workspaceId?: string) => {
     const zh = latest.current.language === "zh";
     // The daemon that runs the task, taken now: on the all-hosts board the
     // list of its children and every archive go to that host, even if the
@@ -944,6 +949,19 @@ export function useArchiveControl(options: {
         ? archiveScope(paseo, agentId, scope, progress)
         : withTimeout(Promise.resolve().then(() => paseo.agents.ref(agentId).archive()), ARCHIVE_TIMEOUT_MS, timeoutMessage);
       void request
+        .then(() => {
+          if (!workspaceId) return;
+          // The task is archived and its card is on its way out: the button stops spinning now, and the workspace follows on its own.
+          if (mountedRef.current) setPending(agentId, paseo, false);
+          return withTimeout(archiveEmptiedWorkspace(paseo, workspaceId, agentId), WORKSPACE_ARCHIVE_TIMEOUT_MS, timeoutMessage).then(
+            () => undefined,
+            (error: unknown) => {
+              if (!mountedRef.current) return;
+              const detail = shortError(error);
+              latest.current.toast.error(zh ? `任务已归档，但工作区未能归档：${detail}` : `The task is archived, but its workspace could not be archived: ${detail}`);
+            },
+          );
+        })
         .catch((error: unknown) => {
           if (!mountedRef.current) return;
           const detail = shortError(error);

@@ -850,7 +850,7 @@ export function useBoard(
       onUnarchive: unarchiveAvailable || hostFilterShown ? pressUnarchive : undefined,
       onArchive: (agentId, scope, via) => {
         const owner = pressedOwner(agentId, via);
-        if (owner) write(agentId, "archive", () => latest.current.archive.press(agentId, scope, owner, () => pressStillOnBoard(acting.current.availability.tasks, agentId, via)), via);
+        if (owner) write(agentId, "archive", () => latest.current.archive.press(agentId, scope, owner, () => pressStillOnBoard(acting.current.availability.tasks, agentId, via), ownWorkspace(acting.current.availability.tasks, agentId, via)), via);
       },
       onPermission: (card, button) => {
         if (button.kind === "question") {
@@ -904,7 +904,7 @@ export function useBoard(
     },
     press: (agentId: string, via?: TaskHost) => {
       const owner = pressedOwner(agentId, via);
-      if (owner) write(agentId, "archive", () => archive.press(agentId, undefined, owner, () => pressStillOnBoard(acting.current.availability.tasks, agentId, via)), via);
+      if (owner) write(agentId, "archive", () => archive.press(agentId, undefined, owner, () => pressStillOnBoard(acting.current.availability.tasks, agentId, via), ownWorkspace(acting.current.availability.tasks, agentId, via)), via);
     },
   }), [archive, write, checkingWrites]);
 
@@ -987,6 +987,16 @@ export function pressStillOnBoard(tasks: Pick<TasksHandle, "byId" | "cardOn">, a
     return shown === undefined || hostKeyOf(shown) === null;
   }
   return cardOnHost(tasks, agentId, via.id) !== undefined;
+}
+
+/**
+ * The workspace to archive with a task that was its only agent: the board's
+ * own host's only. Another host's workspace handle is not guarded, and its
+ * archived workspace could not be restored from this board.
+ */
+export function ownWorkspace(tasks: Pick<TasksHandle, "byId" | "cardOn">, agentId: string, via: TaskHost | undefined): string | undefined {
+  if (via && !via.local) return undefined;
+  return cardOnHost(tasks, agentId, null)?.location.workspaceId ?? undefined;
 }
 
 /** The key of a write's availability check: the operation, the task's host (`hostKeyOf`) and its id. */
