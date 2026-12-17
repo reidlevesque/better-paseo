@@ -332,7 +332,7 @@ describe("Tasks data store refresh", () => {
         activeAgent("review", { status: "idle", requiresAttention: true, attentionReason: "finished", updatedAt: recentIso(5_000) }),
         activeAgent("done", { status: "idle", requiresAttention: false, updatedAt: recentIso(9_000) }),
       ],
-      workspaces: [workspace()],
+      workspaces: [{ ...workspace(), title: null }],
     });
     const mounted = await mountTasks(fake, "all");
     try {
@@ -1485,7 +1485,7 @@ describe("Tasks data store refresh", () => {
     const fake = createFakePaseo({ agents: [
       activeAgent("run", { status: "running", title: "Original", updatedAt: recentIso(5_000) }),
       activeAgent("done", { status: "idle", requiresAttention: false, updatedAt: recentIso(9_000) }),
-    ], workspaces: [workspace()] });
+    ], workspaces: [{ ...workspace(), title: null }] });
     const mounted = await mountTasks(fake, "all");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -1638,7 +1638,7 @@ describe("Tasks data store refresh", () => {
   });
 
   it("lands a retry after a timeout, and the first refresh's late lists change nothing", async () => {
-    const fake = createFakePaseo({ agents: [activeAgent("run", { status: "running", title: "Original", updatedAt: recentIso(5_000) })], workspaces: [workspace()] });
+    const fake = createFakePaseo({ agents: [activeAgent("run", { status: "running", title: "Original", updatedAt: recentIso(5_000) })], workspaces: [{ ...workspace(), title: null }] });
     const mounted = await mountTasks(fake, "all");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -1680,7 +1680,7 @@ describe("Tasks data store refresh", () => {
     const fake = createFakePaseo({ agents: [
       activeAgent("run", { status: "running", title: "Original run", updatedAt: recentIso(5_000) }),
       activeAgent("review", { status: "idle", requiresAttention: true, attentionReason: "finished", title: "Original review", updatedAt: recentIso(6_000) }),
-    ], workspaces: [workspace()] });
+    ], workspaces: [{ ...workspace(), title: null }] });
     const mounted = await mountTasks(fake, "all");
     try {
       const open = fake.openSubscriptions();
@@ -2052,7 +2052,8 @@ describe("Tasks data store", () => {
       expect(mounted.current.byId.get("running-early")?.location).toMatchObject({
         projectId: "project-id",
         projectName: "Project",
-        workspaceName: "Tasks workspace",
+        workspaceName: null,
+        workspaceTitle: "Tasks workspace",
         workspaceKind: "local_checkout",
         branch: "feature/tasks",
         git: { dirty: true, ahead: 2, behind: 1 },
@@ -2528,7 +2529,7 @@ describe("Tasks data store", () => {
     const agent = activeAgent("foreground", { status: "running" });
     const fake = createFakePaseo({
       agents: [agent, activeAgent("worker", { status: "closed", workspaceId: "ws-bg", background: true, labels, updatedAt: recentIso(1_000) })],
-      workspaces: [workspace(), makeWorkspace({ id: "ws-bg", background: true })],
+      workspaces: [{ ...workspace(), title: null }, makeWorkspace({ id: "ws-bg", background: true })],
     });
     const history = await mountTasks(fake);
     const active = await mountTasks(fake, "24h", false);
@@ -2597,7 +2598,7 @@ describe("Tasks data store", () => {
     }
 
     it("notifies once for a running agent the status and attention lists both send", async () => {
-      const fake = createFakePaseo({ agents: [activeAgent("both", { status: "running", updatedAt: recentIso(5_000) })], workspaces: [workspace()] });
+      const fake = createFakePaseo({ agents: [activeAgent("both", { status: "running", updatedAt: recentIso(5_000) })], workspaces: [{ ...workspace(), title: null }] });
       const mounted = await mountTasks(fake, "24h");
       try {
         // The daemon sends the same snapshot on each list it matches: running, and needing attention.
@@ -7132,7 +7133,8 @@ describe("Tasks data store", () => {
         for (let index = 0; index < 8; index += 1) await Promise.resolve();
       });
       expect(mounted.current.ready).toBe(true);
-      expect(mounted.current.byId.get("unread")?.location.workspaceName).toBe("Tasks workspace");
+      expect(mounted.current.byId.get("unread")?.location.workspaceTitle).toBe("Tasks workspace");
+      expect(mounted.current.byId.get("unread")?.title).toBe("Tasks workspace #2");
     } finally {
       mounted.unmount();
     }
@@ -8647,7 +8649,7 @@ describe("Tasks data store, archived lane", () => {
     const target = activeAgent("archived-late", { status: "closed", title: "Old title", updatedAt: recentIso(old + 300_000), archivedAt: recentIso(1_000) });
     const fake = createFakePaseo({ agents: [
       ...Array.from({ length: 200 }, (_, index) => activeAgent(`filler-${index}`, { status: "idle", updatedAt: recentIso(old + index * 1_000) })), target,
-    ], workspaces: [workspace()] });
+    ], workspaces: [{ ...workspace(), title: null }] });
     const release = fake.holdPageAnswers();
     const mounted = await mountArchived(fake, true);
     try {
@@ -8715,7 +8717,7 @@ describe("Tasks data store, archived lane", () => {
     const target = activeAgent("late-archive", { status: "closed", title: "Before close", updatedAt: recentIso(old + 300_000), archivedAt: recentIso(1_000) });
     const fake = createFakePaseo({ agents: [
       ...Array.from({ length: 200 }, (_, index) => activeAgent(`old-${index}`, { status: "idle", updatedAt: recentIso(old + index * 1_000) })), target,
-    ], workspaces: [workspace()] });
+    ], workspaces: [{ ...workspace(), title: null }] });
     const release = fake.holdPageAnswers();
     const first = await mountArchived(fake, true);
     expect(fake.pageCalls().some((call) => call.startsWith("agents.list:"))).toBe(true);
@@ -8914,7 +8916,7 @@ describe("Tasks data store, archived lane", () => {
     const target = activeAgent("old-failure", { status: "idle", lastError: "failed", updatedAt: recentIso(3 * 86_400_000) });
     const fake = createFakePaseo({ agents: [target,
       ...Array.from({ length: 201 }, (_, index) => activeAgent(`new-${index}`, { status: "idle", updatedAt: recentIso(1_000 + index) })),
-    ], workspaces: [workspace()] });
+    ], workspaces: [{ ...workspace(), title: null }] });
     const board = await mountArchived(fake, false);
     const pages = fake.holdPages();
     const reads = fake.holdRefreshes();
@@ -9589,7 +9591,7 @@ describe("Tasks data store, archived lane", () => {
     const target = activeAgent("late-archive", { status: "closed", title: "Before reconnect", updatedAt: recentIso(old + 300_000), archivedAt: recentIso(1_000) });
     const fake = createFakePaseo({ agents: [
       ...Array.from({ length: 200 }, (_, index) => activeAgent(`old-${index}`, { status: "idle", updatedAt: recentIso(old + index * 1_000) })), target,
-    ], workspaces: [workspace()] });
+    ], workspaces: [{ ...workspace(), title: null }] });
     const mounted = await mountArchived(fake, true);
     try {
       expect(mounted.current.byId.get(target.id)?.title).toBe("Before reconnect");
@@ -9623,7 +9625,7 @@ describe("Tasks data store, archived lane", () => {
     const target = activeAgent("late-archive", { status: "closed", title: "Before", updatedAt: recentIso(old + 300_000), archivedAt: recentIso(1_000) });
     const fake = createFakePaseo({ agents: [
       ...Array.from({ length: 200 }, (_, index) => activeAgent(`old-${index}`, { status: "idle", updatedAt: recentIso(old + index * 1_000) })), target,
-    ], workspaces: [workspace()] });
+    ], workspaces: [{ ...workspace(), title: null }] });
     const mounted = await mountArchived(fake, true);
     const ready = fake.holdReady();
     let pages: (() => void) | undefined;
@@ -9664,7 +9666,7 @@ describe("Tasks data store, archived lane", () => {
     const target = activeAgent("late-archive", { status: "closed", title: "Before", updatedAt: recentIso(old + 300_000), archivedAt: recentIso(1_000) });
     const fake = createFakePaseo({ agents: [
       ...Array.from({ length: 200 }, (_, index) => activeAgent(`old-${index}`, { status: "idle", updatedAt: recentIso(old + index * 1_000) })), target,
-    ], workspaces: [workspace()] });
+    ], workspaces: [{ ...workspace(), title: null }] });
     const mounted = await mountArchived(fake, true);
     const pages = fake.holdPageAnswers();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -9698,7 +9700,7 @@ describe("Tasks data store, archived lane", () => {
     const target = activeAgent("late-archive", { status: "closed", title: "Before", updatedAt: recentIso(old + 300_000), archivedAt: recentIso(1_000) });
     const fake = createFakePaseo({ agents: [
       ...Array.from({ length: 200 }, (_, index) => activeAgent(`old-${index}`, { status: "idle", updatedAt: recentIso(old + index * 1_000) })), target,
-    ], workspaces: [workspace()] });
+    ], workspaces: [{ ...workspace(), title: null }] });
     const mounted = await mountArchived(fake, true);
     const ready = fake.holdReady();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -10706,7 +10708,7 @@ describe("Tasks data store, archived lane", () => {
     const mounted = await mountArchived(fake, true);
     try {
       expect(mounted.current.byId.get("parent")?.children).toEqual([]);
-      expect(mounted.current.byId.get("child")?.parent).toEqual({ id: "parent", title: "Parent", missing: false, archived: false });
+      expect(mounted.current.byId.get("child")?.parent).toEqual({ id: "parent", title: "Tasks workspace", missing: false, archived: false });
     } finally {
       mounted.unmount();
     }
@@ -10848,6 +10850,42 @@ describe("Tasks data store, archived lane", () => {
         for (let index = 0; index < 4; index += 1) await Promise.resolve();
       });
       expect(mounted.current.byId.get("archived-both")?.workspaceArchiveState).toBe("archived");
+    } finally {
+      mounted.unmount();
+    }
+  });
+});
+
+describe("workspace titles", () => {
+  it("uses workspace.title for top-level cards, numbers multiple agents in creation order, and keeps child titles", async () => {
+    const titled = { ...workspace(), id: "ws-titled", title: "Design Internal Kubernetes Web App deployment Path" };
+    const untitled = { ...workspace(), id: "ws-untitled", name: "plain-repo", title: null };
+    const fake = createFakePaseo({
+      agents: [
+        activeAgent("second", { workspaceId: "ws-titled", status: "running", title: "https://nvidia.slack.com/archives/C0A9/p2", createdAt: recentIso(20_000), updatedAt: recentIso(1_000) }),
+        activeAgent("first", { workspaceId: "ws-titled", status: "idle", requiresAttention: true, attentionReason: "finished", title: "https://nvidia.slack.com/archives/C0A9/p1", createdAt: recentIso(40_000), updatedAt: recentIso(2_000) }),
+        activeAgent("child", { workspaceId: "ws-titled", status: "running", title: "Subtask helper", createdAt: recentIso(10_000), updatedAt: recentIso(500), labels: { "paseo.parent-agent-id": "first" } }),
+        activeAgent("plain", { workspaceId: "ws-untitled", status: "running", title: "Fallback agent title", createdAt: recentIso(30_000), updatedAt: recentIso(1_500) }),
+      ],
+      workspaces: [titled, untitled],
+    });
+    const mounted = await mountTasks(fake, "all");
+    try {
+      expect(mounted.current.byId.get("first")?.title).toBe("Design Internal Kubernetes Web App deployment Path #1");
+      expect(mounted.current.byId.get("second")?.title).toBe("Design Internal Kubernetes Web App deployment Path #2");
+      expect(mounted.current.byId.get("first")?.location.workspaceName).toBeNull();
+      expect(mounted.current.byId.get("first")?.location.workspaceTitle).toBe("Design Internal Kubernetes Web App deployment Path");
+      expect(mounted.current.byId.get("child")?.title).toBe("Subtask helper");
+      expect(mounted.current.byId.get("child")?.parent?.title).toBe("Design Internal Kubernetes Web App deployment Path #1");
+      expect(mounted.current.byId.get("plain")?.title).toBe("Fallback agent title");
+
+      // Once only one top-level agent remains in the workspace, drop the number.
+      await act(async () => {
+        fake.removeAgent("second");
+        for (let index = 0; index < 8; index += 1) await Promise.resolve();
+      });
+      expect(mounted.current.byId.get("first")?.title).toBe("Design Internal Kubernetes Web App deployment Path");
+      expect(mounted.current.byId.get("child")?.parent?.title).toBe("Design Internal Kubernetes Web App deployment Path");
     } finally {
       mounted.unmount();
     }

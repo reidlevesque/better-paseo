@@ -1751,6 +1751,8 @@ function createStore(api: PaseoApi): TaskStore {
   let doneTailAt: string | null = null;
   let error: string | null = null;
   let snapshotCaches: SnapshotCache[] = [];
+  const titledSnapshotCaches = new Map<string, Map<string, { base: TaskCard; card: TaskCard }>>();
+  const titledCountCaches = new Map<string, Map<string, { base: TaskCard; card: TaskCard }>>();
   let notificationBatchDepth = 0;
   let notificationPending = false;
 
@@ -4802,6 +4804,8 @@ function createStore(api: PaseoApi): TaskStore {
     agentSeenAt.clear();
     baseCards.clear();
     cards.clear();
+    titledSnapshotCaches.clear();
+    titledCountCaches.clear();
     childrenByParent.clear();
     parentByChild.clear();
     originChildrenByParent.clear();
@@ -4930,7 +4934,9 @@ function createStore(api: PaseoApi): TaskStore {
     if (cached) return cached as TasksHandle;
     const cutoff = doneWindowMs(options.doneWindow);
     const now = Date.now();
-    const filteredCards = [...cards.values()].filter((card) => {
+    let titledCache = titledSnapshotCaches.get(cacheKey);
+    if (!titledCache) titledSnapshotCaches.set(cacheKey, titledCache = new Map());
+    const filteredCards = withWorkspaceTitles([...cards.values()].filter((card) => {
       if (hiddenFromLanes(card)) return false;
       if (!isHistoryLane(card.lane)) return true;
       if (!options.includeDone || (card.lane === "archived" && !showArchived)) return false;
@@ -4939,7 +4945,7 @@ function createStore(api: PaseoApi): TaskStore {
       // Archived uses the archive time, so a later touch does not count as just archived.
       const at = Date.parse(card.lane === "done" ? settledAt(card.timing) : archivedWindowAt(card));
       return Number.isFinite(at) && now - at <= cutoff;
-    });
+    }), workspaces, titledCache);
     const visibleWorkspaceIds = new Set<string>();
     for (const { location } of filteredCards) if (location.workspaceId) visibleWorkspaceIds.add(location.workspaceId);
     const workspaceOptions = upsertWorkspacesOptions(cacheKey, visibleWorkspaceIds);
@@ -5048,18 +5054,28 @@ function createStore(api: PaseoApi): TaskStore {
     const now = Date.now();
     const knownById = new Map<string, TaskCard>();
     const providerParents: TaskCard[] = [];
+    const visibleCards: TaskCard[] = [];
     for (const card of cards.values()) {
       if (hiddenFromLanes(card)) continue;
       if (!isHistoryLane(card.lane)) {
-        knownById.set(card.id, card);
+        visibleCards.push(card);
       } else if (doneConsumers > 0 && (card.lane !== "archived" || showArchived)) {
         if (cutoff === null) {
-          knownById.set(card.id, card);
+          visibleCards.push(card);
         } else {
           const at = Date.parse(card.lane === "done" ? settledAt(card.timing) : archivedWindowAt(card));
-          if (Number.isFinite(at) && now - at <= cutoff) knownById.set(card.id, card);
+          if (Number.isFinite(at) && now - at <= cutoff) visibleCards.push(card);
         }
       }
+    }
+    let titledCache = titledCountCaches.get(cacheKey);
+    if (!titledCache) titledCountCaches.set(cacheKey, titledCache = new Map());
+    const titledVisible = withWorkspaceTitles(visibleCards, workspaces, titledCache);
+    const titledById = new Map(titledVisible.map((card) => [card.id, card]));
+    for (const card of titledVisible) knownById.set(card.id, card);
+    for (const rawCard of cards.values()) {
+      if (hiddenFromLanes(rawCard)) continue;
+      const card = titledById.get(rawCard.id) ?? rawCard;
       const inActiveLane = card.lane === "needs_input" || card.lane === "running" || (card.lane === "review" && reviewKnown);
       if (inActiveLane) {
         lanes[card.lane].cards.push(card);
@@ -6209,5 +6225,91 @@ export function filterLanes(lanes: Record<LaneId, LaneModel>, filters: BoardFilt
     const rows = historicalRows.get(taskKey(card));
     return rows ? { ...card, children: [...card.children, ...rows].sort((left, right) => compareText(left.title, right.title)) } : card;
   }) };
+  return out;
+}
+
+function compareCreatedAt(left: TaskCard, right: TaskCard): number {
+  const leftTime = Date.parse(left.timing.createdAt);
+  const rightTime = Date.parse(right.timing.createdAt);
+  if (Number.isFinite(leftTime) && Number.isFinite(rightTime) && leftTime !== rightTime) {
+    return leftTime - rightTime;
+  }
+  return compareText(left.timing.createdAt, right.timing.createdAt) || compareText(left.id, right.id);
+}
+
+/**
+ * Prefer `workspace.title` over `agent.title` for top-level cards so a card
+ * shows the workspace name Paseo displays instead of a raw first-prompt title.
+ * When multiple top-level cards share the same titled workspace, number them
+ * `#1`, `#2`, ... in creation order.
+ */
+export function withWorkspaceTitles(
+  cards: readonly TaskCard[],
+  workspaces: ReadonlyMap<string, Pick<PaseoWorkspace, "title">>,
+  cache?: Map<string, { base: TaskCard; card: TaskCard }>,
+): TaskCard[] {
+  const groups = new Map<string, { title: string; cards: TaskCard[] }>();
+  for (const card of cards) {
+    if (card.subagent || (card.parent !== null && !card.parent.detached)) continue;
+    const workspaceId = card.location.workspaceId;
+    if (!workspaceId) continue;
+    const title = workspaces.get(workspaceId)?.title?.trim();
+    if (!title) continue;
+    let group = groups.get(workspaceId);
+    if (!group) groups.set(workspaceId, group = { title, cards: [] });
+    group.cards.push(card);
+  }
+  if (groups.size === 0) {
+    cache?.clear();
+    return [...cards];
+  }
+  const renamed = new Map<string, { title: string; workspaceTitle: string }>();
+  for (const { title, cards: group } of groups.values()) {
+    if (group.length === 1) {
+      renamed.set(group[0]!.id, { title, workspaceTitle: title });
+      continue;
+    }
+    const ordered = [...group].sort(compareCreatedAt);
+    for (let index = 0; index < ordered.length; index += 1) {
+      renamed.set(ordered[index]!.id, { title: `${title} #${index + 1}`, workspaceTitle: title });
+    }
+  }
+  const seen = cache ? new Set<string>() : null;
+  const out = cards.map((card) => {
+    seen?.add(card.id);
+    const next = renamed.get(card.id);
+    const nextTitle = next?.title ?? card.title;
+    const nextWorkspaceName = next && card.location.workspaceName === next.workspaceTitle ? null : card.location.workspaceName;
+    const nextParentTitle = card.parent ? renamed.get(card.parent.id)?.title ?? card.parent.title : null;
+    if (
+      nextTitle === card.title
+      && nextWorkspaceName === card.location.workspaceName
+      && (!card.parent || nextParentTitle === card.parent.title)
+    ) {
+      cache?.delete(card.id);
+      return card;
+    }
+    const cached = cache?.get(card.id);
+    if (
+      cached
+      && cached.base === card
+      && cached.card.title === nextTitle
+      && cached.card.location.workspaceName === nextWorkspaceName
+      && (!card.parent || cached.card.parent?.title === nextParentTitle)
+    ) {
+      return cached.card;
+    }
+    const updated: TaskCard = {
+      ...card,
+      title: nextTitle,
+      ...(nextWorkspaceName !== card.location.workspaceName ? { location: { ...card.location, workspaceName: nextWorkspaceName } } : null),
+      ...(card.parent && nextParentTitle !== card.parent.title ? { parent: { ...card.parent, title: nextParentTitle } } : null),
+    };
+    cache?.set(card.id, { base: card, card: updated });
+    return updated;
+  });
+  if (cache && seen) {
+    for (const id of cache.keys()) if (!seen.has(id)) cache.delete(id);
+  }
   return out;
 }
