@@ -41,7 +41,7 @@ import { isQuestionTool, readUserQuestions, timelineQuestionData } from "../tool
 import { countDiff, countLines } from "../tools/summarize";
 import { FileEditsPreview, ToolCallout } from "./tool-callouts";
 import { useFilePreview } from "../details/file-preview";
-import { blockProseBase, UI_SCALE } from "../ui/tokens/typography";
+import { UI_SCALE } from "../ui/tokens/typography";
 import type { HoverTipContent } from "../ui/hover-tip";
 import { unselectable } from "./selection";
 import { BlockPlacementContext, DetailsShellContext, type BlockEntry } from "../details/contracts";
@@ -217,9 +217,10 @@ export const TurnWorkCard = memo(function TurnWorkCard({ agentId, at, work, stor
   const text = STRINGS[resolveLanguage(language)] ?? STRINGS.en;
   const registration = useRef<{ id: string; liveKey: string; handle: BlockRegistration } | null>(null);
   // A settled turn names the card, then says how many steps folded into it and how many tools it called.
-  const label = !work.running && work.complete
-    ? `${text.work} \u00b7 ${text.steps(work.steps.length)} \u00b7 ${text.calls(work.toolCalls)}`
-    : work.running && work.steps.length ? `${text.work} \u00b7 ${text.steps(work.steps.length)}` : text.work;
+  const counts = !work.running && work.complete
+    ? ` \u00b7 ${text.steps(work.steps.length)} \u00b7 ${text.calls(work.toolCalls)}`
+    : work.running && work.steps.length ? ` \u00b7 ${text.steps(work.steps.length)}` : "";
+  const label = text.work + counts;
   const styles = useCardStyles(tokens);
   const summary = workVerbs(work.steps).map((verb) => text[verb]).join(" · ");
   // The running card redraws with each live update; the turn's first thought rarely changes.
@@ -275,7 +276,7 @@ export const TurnWorkCard = memo(function TurnWorkCard({ agentId, at, work, stor
           <View style={[timelineCardSurface(tokens), styles.titleLayer]}>
             <DisclosureHeader card expanded={false} onToggle={toggleSteps}
               detailsMarker={{ agentId, id: entry.id, selected: phase === "on" }}
-              tokens={tokens} compact={compact} icon={<RowIcon name="Hammer" />} verb={label} keepVerb
+              tokens={tokens} compact={compact} icon={<RowIcon name="Hammer" />} verb={text.work} verbSuffix={counts} keepVerb
               hoverTip={work.calls.length ? () => kindTip(work.calls, text, tokens) : undefined} />
           </View>
         </BlockPlacementContext.Provider>
@@ -581,7 +582,7 @@ function WorkSteps({ agentId, at, calls, callKinds: kindList, kinds, filterKey, 
   const [measured, setMeasured] = useState(0);
   const zoom = useContext(TextZoomContext);
   const wrapOn = useContext(PreviewActionsContext)?.wrap?.on;
-  const layoutKey = `${zoom}:${wrapOn}`;
+  const layoutKey = `${typeof zoom === "number" ? zoom : zoom.scale}:${wrapOn}`;
   const [floor, setFloor] = useState({ filter, layoutKey, height: 0 });
   if (floor.layoutKey !== layoutKey) setFloor({ filter, layoutKey, height: 0 });
   else if (floor.filter !== filter) setFloor({ filter, layoutKey, height: measured });
@@ -589,7 +590,7 @@ function WorkSteps({ agentId, at, calls, callKinds: kindList, kinds, filterKey, 
   const outerPathContext = useContext(PathContext);
   const pathContext = usePathContextValue(agentId, outerPathContext.reveal);
   const placement = useMemo(() => ({ agentId, at, kind: "tool" as const }), [agentId, at]);
-  const stripe = withAlpha(tokens.foreground, tokens.isDark ? 0.045 : 0.04);
+  const stripe = tokens.row.stripe;
   let shownIndex = 0;
   return (
     <PathContext.Provider value={pathContext}>
@@ -801,7 +802,7 @@ function FileRow({ agentId, file, shown, absolutePath, count, editsLabel, onOpen
   const styles = useCardStyles(tokens);
   const { hovered: pathHovered, hoverProps: pathHoverProps } = useHover();
   const { hovered: countHovered, hoverProps: countHoverProps } = useHover();
-  const preview = useFilePreview({ tokens, variant: "document", metrics: { bodySize: blockProseBase(tokens.typography) } }, absolutePath);
+  const preview = useFilePreview({ tokens }, absolutePath);
   const changes = onOpen ? () => onOpen(file) : undefined;
   const whole = preview ? () => { if (!preview(absolutePath, changes, changes)) changes?.(); } : changes;
   const path = (

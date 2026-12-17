@@ -47,6 +47,8 @@ import { TodoRow } from "./todo-row";
 import type { FirstPrompt } from "../data/first-prompt";
 import type { LastHumanMessage } from "../data/last-human-message";
 import type { LastMessage } from "../data/last-message";
+import { bridgeOwnText, parseBridgePrompt } from "../../components/bridge-prompt";
+import { BridgeNote } from "../../components/bridge-note";
 import { formatClockTime, formatDuration, formatRelative, formatTokenTotal, since, tildePath } from "./format";
 import { cardStrings, requestTitle, waitingHint } from "./strings";
 import { PlanViewButton, TaskPlanDialog } from "./plan-dialog";
@@ -54,7 +56,9 @@ import { taskTokens, type TaskTokens } from "./tokens";
 import { TagMark } from "./tag-mark";
 import { SheetFoot, SheetScrollRoom, useAfterSheetMotion } from "../sheet-motion";
 import { modeIcon, THINKING_ICON } from "./mode-icons";
-import { BrandMark } from "./brand-mark";
+import { BrandMark, hostPillColors } from "./brand-mark";
+import { DEFAULT_HOST_BADGE } from "../board/host-badges";
+import { hostHint } from "./pill-hints";
 import { SubtaskRow } from "./subtask-row";
 import { SubagentLabel } from "./subagent-label";
 import { TitleUndo } from "./title-undo";
@@ -856,6 +860,9 @@ function DetailHeader(props: Inner & { hideStatus?: boolean }) {
   const chipFont = F.sm * (11 / 12);
   const iconSize = props.compact ? 12 : 11;
   const chipHeight = props.compact ? TOUCH_CARD.chip : DETAIL_CARD.chip;
+  const { host } = card;
+  const badge = host?.badge ?? DEFAULT_HOST_BADGE;
+  const hostColors = host?.online ? hostPillColors(tokens, badge.color) : null;
   const hero = detailHero(card);
   const questionInHeader = props.questionActionsInHeader === true && !!props.onPermission && requestInSection(card, props.permissionButtons ?? []);
   const mode = card.modeLabel ? modeIcon(card.provider, card.modeLabel) : null;
@@ -1024,6 +1031,22 @@ function DetailHeader(props: Inner & { hideStatus?: boolean }) {
         </View>
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 }} testID="detail-agent">
+        {host && badge.display !== "hidden" ? (
+          <Chip
+            tokens={tokens}
+            compact={props.compact}
+            height={chipHeight}
+            font={chipFont}
+            muted
+            colors={hostColors}
+            lead={<Icon name={badge.glyph} size={iconSize} color={hostColors?.icon ?? tokens.foregroundMuted} />}
+            text={badge.display === "name" ? host.label : null}
+            suffix={host.online ? undefined : cardText.hostOffline}
+            accessibilityLabel={host.online ? host.label : `${host.label} ${cardText.hostOffline}`}
+            tip={hostHint(host, cardText)}
+            testID="detail-host"
+          />
+        ) : null}
         <Chip
           tokens={tokens}
           compact={props.compact}
@@ -1370,7 +1393,7 @@ function Section(props: SectionProps) {
   }
   if (!props.translationAgentId || read?.prompt.state !== "ready") return <SectionContent {...props} />;
   return <InlineTranslation agentId={props.translationAgentId} kind={props.section === "message" ? "assistant_message" : "user_message"}
-    text={read.prompt.text} streaming={props.section === "message" && props.replyStreaming}>
+    text={props.section === "message" ? read.prompt.text : bridgeOwnText(read.prompt.text)} streaming={props.section === "message" && props.replyStreaming}>
     {(translation) => <SectionContent {...props} translation={translation} />}
   </InlineTranslation>;
 }
@@ -2086,6 +2109,13 @@ function TimelineTextBody(props: Inner & {
     return imageBatch.length ? { ...paths, agentId: props.card.id, imageBatch } : paths;
   }, [paths, reply, codex, props.card.id, props.card.subagent]);
   const renderText = useMemo(() => query ? (text: string) => highlightText(text, query, tokens.isDark) : undefined, [query, tokens.isDark]);
+  // A user message the Feishu bridge wrote into shows the user's words; its rules fold to one row.
+  const userText = id !== "detail-message" && first?.prompt.state === "ready" ? first.prompt.text : null;
+  const bridge = useMemo(() => userText ? parseBridgePrompt(userText) : null, [userText]);
+  const [bridgeOpen, setBridgeOpen] = useState(false);
+  const [bridgeSearchFold, setBridgeSearchFold] = useState({ query: "", closed: false });
+  const bridgeHit = !!query && !!bridge && bridge.appendix.toLowerCase().includes(query.toLowerCase());
+  const bridgeExpanded = bridgeHit ? !(bridgeSearchFold.query === query && bridgeSearchFold.closed) : bridgeOpen;
   if (!first) return null;
   const tabletSidebar = props.touch === true && props.tabs === true && Math.min(window.width, window.height) >= DETAILS_BREAKPOINTS.drawerEnter;
   const font = Math.round(prose.typography.content.size * (tabletSidebar ? 1 : 0.9) * adjustment);
@@ -2111,10 +2141,18 @@ function TimelineTextBody(props: Inner & {
     );
   }
   const translated = inlineTranslationText(props.translation);
-  const text = translated ?? prompt.text;
+  const text = translated ?? (bridge ? bridge.own : prompt.text);
   const translationStreaming = inlineTranslationStreaming(props.translation);
+  const bridgeNote = bridge ? (
+    <View style={bridge.kind === "handoff" ? { marginBottom: text ? 6 : 0 } : { marginTop: text ? 6 : 0 }}>
+      <BridgeNote prompt={bridge} language={props.language} expanded={bridgeExpanded} testID={`${id}-bridge`}
+        onToggle={() => bridgeHit ? setBridgeSearchFold({ query, closed: bridgeExpanded }) : setBridgeOpen((was) => !was)}
+        color={tokens.foregroundMuted} pressedFill={props.theme.colors.surface2} fontFamily={prose.fontUi} size={font}
+        renderText={renderText} touch={props.touch === true} />
+    </View>
+  ) : null;
   const markdown = <PathContext.Provider value={imagePaths}>
-    <MarkdownView text={text} codexDirectives={codex} streaming={streaming || translationStreaming} renderText={renderText} tokens={prose} variant={preferences.markdownVariant} compact={props.touch === true} size={font} onRevealPath={paths.reveal} />
+    <MarkdownView text={text} codexDirectives={codex} assistantReply={id === "detail-message"} tone={id === "detail-message" ? "default" : "user"} streaming={streaming || translationStreaming} renderText={renderText} tokens={prose} variant={preferences.markdownVariant} compact={props.touch === true} size={font} onRevealPath={paths.reveal} />
   </PathContext.Provider>;
   return (
     <View style={{ paddingHorizontal: 6, paddingTop: 4 }}>
@@ -2122,7 +2160,8 @@ function TimelineTextBody(props: Inner & {
         {props.flash ? (
           <Animated.View pointerEvents="none" testID={`${id}-flash`} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, borderRadius: 8, backgroundColor: props.theme.colors.accent, opacity: flashOpacity }} />
         ) : null}
-        <FoldedText
+        {bridge?.kind === "handoff" ? bridgeNote : null}
+        {!bridge || text ? <FoldedText
           id={id}
           language={props.language}
           tokens={tokens}
@@ -2140,7 +2179,8 @@ function TimelineTextBody(props: Inner & {
               </SelectionTranslationScope>
             ) : markdown}
           </HoverPreviewContext.Provider>
-        </FoldedText>
+        </FoldedText> : null}
+        {bridge && bridge.kind !== "handoff" ? bridgeNote : null}
       </View>
       {streaming ? <ReplyLoading tokens={tokens} language={props.language} /> : null}
       {props.waitingAfter ? <ReplyLoading tokens={tokens} language={props.language} waiting id="detail-human-working" /> : null}

@@ -38,7 +38,7 @@ vi.mock("../../client/components/tool-callouts", () => ({
 }));
 
 import { TurnWorkCard, callKind, callKinds } from "../../client/components/turn-work-card";
-import { buildThemeTokens, radiusV2, withAlpha } from "../../client/components/theme-tokens";
+import { buildThemeTokens, radiusV2 } from "../../client/components/theme-tokens";
 import { createTurnFooterStore } from "../../client/state/turn-footers";
 import { collectTurnWork, splitTurns } from "../../client/state/turn-work";
 import { updateEnhancerPreferences, getEnhancerPreferences } from "../../client/preferences";
@@ -164,7 +164,10 @@ describe("turn work card", () => {
   });
   it("closed: the work row and the file header, no paths", () => {
     const shown = texts();
-    expect(shown).toEqual(["工作过程 · 7 步 · 7 次工具调用", "已编辑 4 个文件"]);
+    expect(shown).toEqual(["工作过程", " · 7 步 · 7 次工具调用", "已编辑 4 个文件"]);
+    const [title, counts] = titleRow("工作过程 · 7 步 · 7 次工具调用").findAll((node) => String(node.type) === "Text");
+    expect(StyleSheet.flatten(title!.props.style).fontWeight).toBe("500");
+    expect(StyleSheet.flatten(counts!.props.style).fontWeight).toBe("400");
     expect(renderer.root.findByProps({ testID: "work-files:agent" }).props.accessibilityState).toEqual({ expanded: false });
     expect(byType("ToolCallout")).toHaveLength(0);
     expect(byType("FileEditsPreview")).toHaveLength(0);
@@ -297,9 +300,9 @@ describe("turn work card", () => {
       .map((number) => number.children.join("")))
       .toEqual(["1", "2", "3", "4", "5", "6", "7"]);
     expect(cells.map((cell) => StyleSheet.flatten(cell.props.style).backgroundColor)).toEqual([
-      undefined, withAlpha(tokens.foreground, tokens.isDark ? 0.045 : 0.04), undefined,
-      withAlpha(tokens.foreground, tokens.isDark ? 0.045 : 0.04), undefined,
-      withAlpha(tokens.foreground, tokens.isDark ? 0.045 : 0.04), undefined,
+      undefined, tokens.row.stripe, undefined,
+      tokens.row.stripe, undefined,
+      tokens.row.stripe, undefined,
     ]);
     const close = panel.root.findAll((node) => node.props?.accessibilityLabel === "关闭详情" && typeof node.props.onPress === "function").at(-1)!;
     expect(close).toBeDefined();
@@ -654,7 +657,8 @@ describe("turn work card", () => {
       typeof node.props.accessibilityLabel === "string" && /npm test|a\.ts|\u6b63\u5728\u601d\u8003/.test(node.props.accessibilityLabel))
       .map((node) => node.props.accessibilityLabel);
     draw(running);
-    expect(texts()).toContain("\u5de5\u4f5c\u8fc7\u7a0b \u00b7 1 \u6b65");
+    const stepCount = titleRow("工作过程 · 1 步").find((node) => String(node.type) === "Text" && node.children[0] === " · 1 步");
+    expect(StyleSheet.flatten(stepCount.props.style).fontWeight).toBe("400");
     expect(lines()).toEqual(["\u6b63\u5728\u8fd0\u884c\u547d\u4ee4 npm test"]);
     // The command is monospace: on web only a code-surface mark keeps the host's UI font rule off it.
     const command = renderer.root.findAll((node) => (node.type as unknown) === "Text" && node.children.join("") === "npm test")[0]!;
@@ -1089,7 +1093,7 @@ describe("work details filter", () => {
     const shownNumbers = () => shownCells(panel).map((cell) => cell.findAll((node) => node.props?.testID === "work-step-number" &&
       (node.type as unknown) === "Text")[0]!.children.join(""));
     const stripes = () => shownCells(panel).map((cell) => StyleSheet.flatten(cell.props.style).backgroundColor);
-    const stripe = withAlpha(tokens.foreground, tokens.isDark ? 0.045 : 0.04);
+    const stripe = tokens.row.stripe;
     expect(shownNumbers()).toEqual(["1", "2", "3", "4", "5", "6"]);
     // Striped by the shown cells, and the opened step's pinned row takes its cell's stripe.
     expect(stripes()).toEqual([undefined, stripe, undefined, stripe, undefined, stripe]);

@@ -5,7 +5,7 @@
  */
 import { StyleSheet } from "react-native";
 import type { TextStyle, ViewStyle } from "react-native";
-import { mix, radiusV2, space, withAlpha, type ExtendedThemeTokens } from "../../theme-tokens";
+import { mix, mixBorder, radiusV2, space, withAlpha, type ExtendedThemeTokens } from "../../theme-tokens";
 import { hairline } from "../../../ui/tokens/platform";
 import { even, proseScale, TYPE } from "../../../ui/tokens/typography";
 import { CODE_HEADER_HEIGHT } from "../../syntax-highlight";
@@ -198,6 +198,8 @@ export const TABLE_DIVIDER_WIDTH = 1;
  * remainder keeps the indicator clear of the table border.
  */
 export const TABLE_SCROLL_GUTTER = space.lg;
+/** How far the table's scroller pulls the next block up into that gutter. */
+export const TABLE_SCROLL_PULL = space.sm;
 
 /** Every style the renderer draws with, so callers never infer it from the builder. */
 export interface MarkdownStyles {
@@ -272,7 +274,7 @@ export interface MarkdownStyles {
 const stylesCache = new Map<string, MarkdownStyles>();
 const STYLES_CACHE_LIMIT = 64;
 
-export type MarkdownTextTone = "default" | "warning";
+export type MarkdownTextTone = "default" | "user" | "warning";
 
 export function buildStyles(
   tokens: ExtendedThemeTokens,
@@ -297,7 +299,9 @@ export function buildStyles(
   const bodyFont = metrics.mono ? tokens.fontMono : tokens.fontUi;
   const [size1, size2, size3, size4] = metrics.headingSizes;
   const [lead1, lead2, lead3, lead4] = metrics.headingLineHeights;
-  const text = tone === "warning" ? tokens.warning : quiet ? tokens.foregroundMuted : tokens.foreground;
+  // Preserve alpha in custom themes as well as the built-in opaque colours.
+  const prose = tone === "default" ? mixBorder(tokens.foreground, tokens.foregroundMuted, 0.3) : tokens.foreground;
+  const text = tone === "warning" ? tokens.warning : quiet ? tokens.foregroundMuted : prose;
   // The terminal variant's headings are body size, so the accent on h1 and
   // the hash run carry the hierarchy that size cannot.
   const topColor = variant === "terminal" ? tokens.accent : text;
@@ -523,11 +527,11 @@ export function buildStyles(
     codeBlock: {},
     rule: {
       ...rule,
-      backgroundColor: tokens.isDark ? withAlpha(tokens.foreground, 0.2) : tokens.v2.border,
+      backgroundColor: tokens.v2.border,
     },
     tableScroll: {
       alignSelf: "stretch",
-      marginBottom: -space.sm,
+      marginBottom: -TABLE_SCROLL_PULL,
     },
     tableContent: {
       paddingRight: space.xs,
@@ -551,7 +555,7 @@ export function buildStyles(
       borderBottomColor: tokens.v2.borderSubtle,
     },
     tableRowAlternate: {
-      backgroundColor: withAlpha(tokens.foreground, tokens.isDark ? 0.045 : 0.04),
+      backgroundColor: tokens.row.stripe,
     },
     tableRowLast: {
       borderBottomWidth: 0,

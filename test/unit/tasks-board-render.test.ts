@@ -7131,6 +7131,15 @@ describe("Tasks board, tablet filters", () => {
     if (search) expect(search.find((node) => (node.type as unknown) === "TextInput").props.value).toBe("no-such-result");
   });
 
+  it("disables Reset in the label menu when params.labels holds only blank entries", () => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
+    act(() => { renderer = TestRenderer.create(screen(false)); });
+    layOut(2400);
+    act(() => renderer!.root.findAll((node) => node.type === DesktopFilterBar)[0]!.props.board.setParams((params: BoardParams) => ({ ...params, labels: ["   ", "\t"] })));
+    act(() => renderer!.root.find((node) => (node.type as unknown) === "Pressable" && node.props.dataSet?.bctip === "Filter by label").props.onPress());
+    expect(menuOption("Reset").props.disabled).toBe(true);
+  });
+
   it.each(["Agent", "label", "project", "workspace"])("lists the sidebar's groups with no active task until the %s menu's switch hides them, and saves it", async (menu) => {
     const handle = (data as unknown as { __handle: { providers: object[] } }).__handle;
     const saved = handle.providers;
@@ -10432,7 +10441,8 @@ describe("Tasks board, new tasks", () => {
     expect(outlined("fresh")).toBe(true);
     expect(outlined("a")).toBe(false);
     // It breathes twice and goes; scrolled away and back, it does not breathe again.
-    await act(async () => { await vi.advanceTimersByTimeAsync(FLASH_AFTER_SCROLL_MS + 2800 + 50); });
+    // Seen within a second of coming, it waits out its entrance first.
+    await act(async () => { await vi.advanceTimersByTimeAsync(FLASH_AFTER_ENTER_MS + 2800 + 50); });
     expect(outlined("fresh")).toBe(false);
     onScreen("running", ["a"]);
     onScreen("running", ["a", "b", "fresh"]);
