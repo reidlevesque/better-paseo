@@ -19,7 +19,7 @@
  */
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Animated, Modal, Platform, StyleSheet, View, useWindowDimensions, type ViewStyle } from "react-native";
-import { useRpc } from "@getpaseo/plugin/client";
+import { useRpc } from "../../debug/use-rpc";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import type { ExtendedThemeTokens } from "../../components/theme-tokens";
 import { DetailsShellContext, type BlockEntry, type Detent, type DetailsForm, type DetailsShellValue, type DetailsZoom } from "../contracts";
@@ -44,6 +44,7 @@ import { revealWithSetting } from "../../i18n/file-open-error";
 import { DETAILS_MOTION, animate, useNativeAnimatedValue } from "./motion";
 import { OVERDRAG, panelResponder, type DragTarget } from "./gestures";
 import { useSafeInsets } from "./safe-area";
+import { KEY_OWNER } from "../../ui/key-owner";
 import { useDetailsLayout } from "./use-details-layout";
 import { bindDetailsLayer, bindTimelineSpace, bindWorkOutsideClick, keepOffWindowDrag, layerTakesKey, webBodyAtTop } from "./web-layer";
 import { bindDetailsKeys, registerDetailsKeyboardActions } from "../keyboard";
@@ -420,12 +421,13 @@ function OpenShell({ agentId, tokens, entry, openId, detent, fullscreen, storeFo
         if (primary?.text) void keys.current.copy(primary.text, { label: primary.label });
       },
     });
-    const unbind = bindDetailsKeys(agentId, (event) => layerTakesKey(layerRef.current, event));
+    const owner = layout.sidebarChat ? (layerRef.current as unknown as HTMLElement)?.closest(KEY_OWNER) : null;
+    const unbind = bindDetailsKeys(agentId, (event) => layerTakesKey(layerRef.current, event), owner);
     return () => {
       unbind();
       unregister();
     };
-  }, [agentId, leaving, zoomControls]);
+  }, [agentId, leaving, zoomControls, layout.sidebarChat]);
   const bodyAtTop = useCallback(() => (Platform.OS === "web" ? webBodyAtTop(layerRef.current) : bodyScroll.atTop()), [bodyScroll]);
 
   const shellValue = useMemo<DetailsShellValue>(() => ({
@@ -537,7 +539,8 @@ function OpenShell({ agentId, tokens, entry, openId, detent, fullscreen, storeFo
     body: bodyScroll,
     tokens,
     stage: panelStage,
-    insets,
+    inSidebar: layout.sidebarChat,
+    insets: layout.boardTop === undefined ? insets : { top: 0, bottom: 0 },
     detent,
     reduced,
     entrance,
@@ -557,14 +560,18 @@ function OpenShell({ agentId, tokens, entry, openId, detent, fullscreen, storeFo
   // pane so the panel never draws over a split pane beside it.
   const stage = (
     <Animated.View testID="details-stage" pointerEvents="box-none" style={[StyleSheet.absoluteFill,
-      { left: phoneDrawer ? 0 : layout.left, width: panelStage.width, opacity: formFade }, form === "side" ? styles.clip : null] as never}>
+      { left: phoneDrawer ? 0 : layout.left, width: panelStage.width, opacity: formFade },
+      layout.boardTop !== undefined && { top: layout.boardTop, height: panelStage.height, bottom: undefined },
+      form === "side" ? styles.clip : null] as never}>
       {frame}
     </Animated.View>
   );
   if (Platform.OS === "web") {
     return <>
       <View ref={paneRef} testID="details-pane-probe" onLayout={layout.measure} collapsable={false} style={styles.paneProbe} />
-      <WebLayer layerRef={layerRef} catches={form === "drawer"}>{stage}</WebLayer>
+      <WebLayer layerRef={layerRef} catches={form === "drawer"}>
+        {stage}
+      </WebLayer>
     </>;
   }
   return (
@@ -582,7 +589,7 @@ function OpenShell({ agentId, tokens, entry, openId, detent, fullscreen, storeFo
 
 /**
  * The web layer: raised to the top layer over the window on mount. It lets
- * the pointer through outside the panel, except for the drawer's scrim.
+ * the pointer through outside the pane. A floating panel catches presses in its own stage.
  */
 function WebLayer({ layerRef, catches, children }: {
   layerRef: React.RefObject<View | null>;
@@ -590,7 +597,6 @@ function WebLayer({ layerRef, catches, children }: {
   children: React.ReactNode;
 }) {
   useLayoutEffect(() => bindDetailsLayer(layerRef.current), [layerRef]);
-  // The drawer's scrim catches the whole window, title bar included; the other forms let it through.
   useLayoutEffect(() => (catches ? keepOffWindowDrag(layerRef.current) : undefined), [layerRef, catches]);
   return (
     <View ref={layerRef} testID="details-layer" pointerEvents={catches ? "auto" : "box-none"} style={styles.webLayer}>

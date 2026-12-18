@@ -1,12 +1,18 @@
 import React, { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
-import { useRpc } from "@getpaseo/plugin/client";
+import { useRpc } from "../debug/use-rpc";
 import * as pluginClient from "@getpaseo/plugin/client";
 import { useToast } from "@getpaseo/plugin/client/ui";
 import { isHtmlPath, revealPathRpc } from "../../shared/file-rpc";
-import { isMarkdownPath, isPdfPath, isSvgPath, pdfFileRpc, previewsAsText, textFileRpc, type TextFileErrorKind } from "../../shared/text-file-rpc";
+import { isMarkdownPath, isPdfPath, isSvgPath, pdfFileRpc, previewsAsText, textFileRpc, workspacePanelOnly, type TextFileErrorKind } from "../../shared/text-file-rpc";
 import { copyOpenerFallback, fileOpenError } from "../i18n/file-open-error";
-import { BlockPlacementContext, DetailsShellContext, type BlockEntry, type DetailsShellValue, type DetailsZoom } from "./contracts";
+import { BlockPlacementContext, DetailsShellContext, type BlockEntry, type Detent, type DetailsShellValue, type DetailsZoom } from "./contracts";
+import { FloatingPanel } from "./shell/floating-panel";
+import { BottomDrawer } from "./shell/bottom-drawer";
+import { createBodyScroll, DetailsBodyContext } from "./shell/body-handover";
+import type { DragTarget } from "./shell/gestures";
+import { holdHostGestures } from "../ui/hold-host-gestures";
+import { useReducedMotion } from "../ui/use-reduced-motion";
 import { createZoomControls } from "./shell/zoom-controls";
 import { PageFrame } from "./page-frame";
 import { registerBlock } from "./block-registry";
@@ -19,7 +25,7 @@ import { fileLocation, resolveLocalLink } from "../components/markdown/render/lo
 import { MarkdownView } from "../components/markdown/markdown-view";
 import { DetailsBodyScrolledContext, HoverPreviewBody, HoverPreviewHeader, PreviewActionsContext, PreviewChromeContext, usePanelWrap, type PreviewActions } from "../ui/hover-preview";
 import { TextZoomContext, zoomTokens, useZoomedTokens } from "../ui/text-zoom";
-import { ToolbarActionButton, ToolbarCopyButton, ToolbarFoldButton } from "../ui/toolbar-button";
+import { ToolbarActionButton, ToolbarCopyButton } from "../ui/toolbar-button";
 import { PreviewLines } from "../ui/preview-lines";
 import { selectionColorProps } from "../components/text-selection";
 import { PathContext } from "../ui/path-text";
@@ -91,9 +97,10 @@ const SidebarFileContext = createContext<SidebarOpen | null>(null);
  * sidebar's room for its resize handle and scroll bar). The file page
  * reaches over them, edge to edge with the column.
  */
-export const SidebarFileBleedContext = createContext<{ left: number; right: number }>({ left: 0, right: 0 });
+type FileInsets = { left: number; right: number; inPlace?: boolean };
+export const SidebarFileBleedContext = createContext<FileInsets | null>(null);
 
-export function SidebarFileBleed({ insets, children }: { insets: { left: number; right: number }; children?: React.ReactNode }) {
+export function SidebarFileBleed({ insets, children }: { insets: FileInsets; children?: React.ReactNode }) {
   return <SidebarFileBleedContext.Provider value={insets}>{children}</SidebarFileBleedContext.Provider>;
 }
 
@@ -131,15 +138,60 @@ export function SidebarFilePanel({ taskId = null, children }: { taskId?: string 
   useEffect(() => shown ? bindSidebarFileEscape(panelRef.current, close) : undefined, [shown, close]);
   return <SidebarFileContext.Provider value={open}>
     {children}
-    {file ? <View ref={panelRef} testID="sidebar-file-panel" style={[StyleSheet.absoluteFill, { left: -bleed.left, right: -bleed.right, zIndex: 2, backgroundColor: file.context.tokens.v2.surface0 }]}>
-      <SidebarFileShell key={file.path} file={file} close={close} />
-    </View> : null}
+    {file && (bleed && !bleed.inPlace
+      ? <SidebarFileDrawer key={file.path} file={file} close={close} bleed={bleed} panelRef={panelRef} />
+      : <View ref={panelRef} testID="sidebar-file-panel" style={[StyleSheet.absoluteFill, bleed && { left: -bleed.left, right: -bleed.right }, { zIndex: 2, backgroundColor: file.context.tokens.v2.surface0 }]}>
+          <SidebarFileShell key={file.path} file={file} close={close} />
+        </View>)}
   </SidebarFileContext.Provider>;
 }
 
 const SIDEBAR_FILE_AGENT = "sidebar-file";
 const noop = () => {};
 const NO_STEP = { previous: false, next: false } as const;
+
+function SidebarFileDrawer({ file, close, bleed, panelRef }: {
+  file: SidebarFile;
+  close(): void;
+  bleed: { left: number; right: number };
+  panelRef: React.RefObject<View | null>;
+}) {
+  const [stage, setStage] = useState({ width: 0, height: 0 });
+  const Panel = Platform.OS === "web" ? FloatingPanel : BottomDrawer;
+  const [detent, setDetent] = useState<Detent>("fit");
+  const [leaving, setLeaving] = useState(false);
+  const dismiss = useCallback(() => setLeaving(true), []);
+  const [body] = useState(createBodyScroll);
+  const dragRef = useRef<DragTarget | null>(null);
+  const reduced = useReducedMotion();
+  return (
+    <View
+      ref={panelRef}
+      testID="sidebar-file-panel"
+      style={[StyleSheet.absoluteFill, { left: -bleed.left, right: -bleed.right, zIndex: 2, overflow: "hidden" }]}
+      onLayout={(event) => {
+        const { width, height } = event.nativeEvent.layout;
+        setStage({ width, height });
+      }}
+    >
+      {stage.width > 0 && stage.height > 0 && (
+        <Panel
+          inSidebar mouseDrag blockId={file.path} tokens={file.context.tokens} stage={stage} insets={{ top: 0, bottom: 0 }}
+          detent={detent} onDetent={setDetent} reduced={reduced} entrance="slide"
+          leaving={leaving} onExited={close} onClose={dismiss} onOutside={dismiss} onTop={noop}
+          body={body} bodyAtTop={() => body.atTop()} dragRef={dragRef} hold={() => holdHostGestures(panelRef.current)}
+        >
+          <DetailsBodyContext.Provider value={body}>
+            {/* File frames need a definite viewport even before their content loads. */}
+            <View style={{ height: stage.height, flexShrink: 1, minHeight: 0 }}>
+              <SidebarFileShell file={file} close={dismiss} detent={detent} />
+            </View>
+          </DetailsBodyContext.Provider>
+        </Panel>
+      )}
+    </View>
+  );
+}
 
 /**
  * The sidebar's file in the details panel's own chrome, as a file a work
@@ -148,7 +200,7 @@ const NO_STEP = { previous: false, next: false } as const;
  * row is full). There is no block behind it: the shell value is the page's
  * own, with no neighbours to step to and nothing to widen.
  */
-function SidebarFileShell({ file, close }: { file: SidebarFile; close(): void }) {
+function SidebarFileShell({ file, close, detent }: { file: SidebarFile; close(): void; detent?: Detent }) {
   const tokens = zoomTokens(file.context.tokens, 0);
   const capabilities = useInputCapabilities();
   const paths = useContext(PathContext);
@@ -177,9 +229,9 @@ function SidebarFileShell({ file, close }: { file: SidebarFile; close(): void })
   }), [file.path, title]);
   const [zoomControls] = useState(createZoomControls);
   const shell = useMemo<DetailsShellValue>(() => ({
-    agentId: SIDEBAR_FILE_AGENT, entry, form: "side", detent: "full", fullscreen: false,
+    agentId: SIDEBAR_FILE_AGENT, entry, form: !detent ? "side" : Platform.OS === "web" ? "floating" : "drawer", detent: detent ?? "full", fullscreen: false,
     pointer: capabilities.hover, index: 0, count: 0, canStep: NO_STEP, step: noop, close, back: close, zoom, zoomControls,
-  }), [entry, capabilities.hover, close, zoom, zoomControls]);
+  }), [entry, capabilities.hover, close, zoom, zoomControls, detent]);
   const [bodyScrolled, setBodyScrolled] = useState(false);
   const actions = useMemo<PreviewActions>(() => ({
     maximizable: false, maximized: false, maximize: noop, close, fill: true,
@@ -372,14 +424,15 @@ export function useFilePreview(context: FilePreviewContext, knownPath?: string):
   // (or our PDF file panel actually registered) and we're not on Android (where native DocumentFrame rejects PDFs).
   const hostCanRenderPdfPanel = isPdfFilePanelRegistered() || (hostDocumentFrame() !== null && resolveUseFileUrl() !== null);
   const canLayoutPdf = Boolean(layout && workspace && !touchOnly && Platform.OS !== "android" && hostCanRenderPdfPanel);
-  if (knownPath !== undefined && !(sidebar && /\.xcresult[\\/]?$/i.test(knownPath)) && !previewTarget(knownPath, cwd, canDocumentPdf || canLayoutPdf)) return null;
+  const allowWorkspacePanel = Boolean(layout && workspace?.directory && !touchOnly);
+  if (knownPath !== undefined && !(sidebar && /\.xcresult[\\/]?$/i.test(knownPath)) && !previewTarget(knownPath, cwd, canDocumentPdf || canLayoutPdf, allowWorkspacePanel)) return null;
   return (target, onMissing, onUnreadable, options) => {
     if (sidebar && /\.xcresult[\\/]?$/i.test(target)) {
       const path = resolveLocalLink(target.replace(/[\\/]$/, ""), cwd);
       sidebar({ path: home && path.startsWith("~/") ? home + path.slice(1) : path, context, reveal, bundle: true });
       return true;
     }
-    const fileTarget = previewTarget(target, cwd, canDocumentPdf || canLayoutPdf);
+    const fileTarget = previewTarget(target, cwd, canDocumentPdf || canLayoutPdf, allowWorkspacePanel);
     if (!fileTarget) return false;
     const { path: targetPath, lines, pdf } = fileTarget;
     const absolutePath = home && targetPath.startsWith("~/") ? home + targetPath.slice(1) : targetPath;
@@ -470,6 +523,10 @@ export function useFilePreview(context: FilePreviewContext, knownPath?: string):
       void read({ cwd, path: absolutePath, workspaceDirectory: workspace.directory, skipContentInWorkspace: true }).then((reply) => {
         clearPending();
         if (!claim()) return;
+        if (fileTarget.panelOnly && !reply.inWorkspace && (reply.errorKind === "unsupported" || reply.errorKind === "not_file")) {
+          if (onUnreadable) return onUnreadable();
+          if (reveal) return reveal(absolutePath, onMissing);
+        }
         if (reply.error) return showError(reply.errorKind ?? null, reply.error, reply.path);
         const shownPath = reply.path || absolutePath;
         if (reply.inWorkspace && openInWorkspace(shownPath, lines)) return;
@@ -497,14 +554,15 @@ export function useFilePreview(context: FilePreviewContext, knownPath?: string):
   };
 }
 
-function previewTarget(target: string, cwd: string, allowPdf: boolean) {
+function previewTarget(target: string, cwd: string, allowPdf: boolean, allowWorkspacePanel = false) {
   const location = fileLocation(target);
   const { path } = location;
   const pdf = allowPdf && isPdfPath(path);
-  if (!pdf && !previewsAsText(path)) return null;
+  const panelOnly = !pdf && !previewsAsText(path);
+  if (panelOnly && !(allowWorkspacePanel && workspacePanelOnly(path))) return null;
   // Without the agent's directory the daemon would resolve a relative path from its own.
   if (!cwd && !/^(?:~(?:[\\/]|$)|[\\/]|[A-Za-z]:[\\/])/.test(path)) return null;
-  return { ...location, pdf };
+  return { ...location, pdf, panelOnly };
 }
 
 function folderOf(path: string): string {
@@ -526,6 +584,14 @@ window.addEventListener("keydown", function (event) {
   event.preventDefault();
   window.parent.postMessage("${SIDEBAR_BACK}", "*");
 });
+</script>`;
+
+// The top inset belongs to the document so it scrolls under the toolbar.
+const filePageInset = `<script>
+{
+  const root = document.documentElement;
+  root.style.paddingTop = "calc(" + getComputedStyle(root).paddingTop + " + ${space.sm}px)";
+}
 </script>`;
 
 const FilePreview = memo(function FilePreview({ agentId, at = 0, path, context, reveal, bundle, remoteHostId, onSidebarBack }: { onSidebarBack?: () => void; remoteHostId?: string; agentId?: string; at?: number; bundle?: boolean; path: string; context: FilePreviewContext; reveal: ((path: string) => void) | undefined }) {
@@ -574,6 +640,8 @@ const FilePreview = memo(function FilePreview({ agentId, at = 0, path, context, 
     fontSize: bodyTokens.typography.mono.size,
     lineHeight: bodyTokens.typography.mono.lineHeight,
   }), [bodyTokens.foreground, bodyTokens.fontMono, bodyTokens.typography.mono.size, bodyTokens.typography.mono.lineHeight]);
+  const shell = useContext(DetailsShellContext);
+  const actions = useContext(PreviewActionsContext);
   const htmlShown = !bundle && text !== null && !markdown && (html || svg) && !raw;
   let body: React.ReactNode;
   if (bundle) {
@@ -583,9 +651,10 @@ const FilePreview = memo(function FilePreview({ agentId, at = 0, path, context, 
   } else if (htmlShown && HtmlFrame) {
     const htmlSource = svg ? wrapSvgHtml(text, tokens.isDark) : text;
     body = (
-      <View testID="file-html-preview" style={{ flex: 1, minHeight: 360 }}>
+      <View testID="file-html-preview" style={{ flex: 1, minHeight: shell ? 0 : 360 }}>
         <PageFrame Frame={HtmlFrame} tokens={tokens}
-          html={onSidebarBack && html ? htmlSource + sidebarBackScript : htmlSource}
+          html={htmlSource + (shell && html ? filePageInset : "") + (onSidebarBack && html ? sidebarBackScript : "")}
+          onScrolledChange={shell ? actions?.setBodyScrolled : undefined}
           onMessage={onSidebarBack && html ? (value) => { if (value === SIDEBAR_BACK) onSidebarBack(); } : undefined}
           frameId="file-html-frame"
         />
@@ -604,15 +673,12 @@ const FilePreview = memo(function FilePreview({ agentId, at = 0, path, context, 
     ? (markdown ? "Render Markdown" : "View rendered")
     : (markdown ? "Show raw text" : "View source");
   const toggle = renderable && text !== null ? { icon: raw ? "Eye" : "Code", label: toggleLabel, onPress: () => setRaw((value) => !value) } : null;
-  // A page's render / source toggle sits with its actions on the right; Markdown keeps it beside the wrap toggle.
-  const pageToggle = toggle !== null && !markdown;
   return <>
     <HoverPreviewHeader tokens={tokens} icon="FileText" iconLabel={agentId ? undefined : shownPath.split(/[\\/]/).pop()}
-      textSize={!htmlShown}
-      left={toggle && !pageToggle ? <ToolbarFoldButton {...toggle} tokens={tokens} /> : undefined}>
+      textSize={!htmlShown}>
       {/* One child: the header takes only its first child as the toolbar's right-hand group. */}
       <>
-        {toggle && pageToggle ? <ToolbarActionButton {...toggle} tokens={tokens} /> : null}
+        {toggle ? <ToolbarActionButton {...toggle} tokens={tokens} /> : null}
         {reveal && !touchFirst ? (
           bundle
             ? <ToolbarActionButton icon="FolderOpen" label="Open containing folder" onPress={() => reveal(folderOf(path))} tokens={tokens} />
@@ -629,7 +695,7 @@ const FilePreview = memo(function FilePreview({ agentId, at = 0, path, context, 
         {file?.status === "ready" ? <ToolbarCopyButton text={file.text} label="Copy file content" tokens={tokens} /> : null}
       </>
     </HoverPreviewHeader>
-    <HoverPreviewBody key={raw ? "raw" : "rendered"} fillContent={htmlShown}><BlockPlacementContext.Provider value={placement}><PathContext.Provider value={paths}>{body}</PathContext.Provider></BlockPlacementContext.Provider></HoverPreviewBody>
+    <HoverPreviewBody filePreview key={raw ? "raw" : "rendered"} fullBleed={htmlShown && html} fillContent={htmlShown}><BlockPlacementContext.Provider value={placement}><PathContext.Provider value={paths}>{body}</PathContext.Provider></BlockPlacementContext.Provider></HoverPreviewBody>
   </>;
 });
 
@@ -685,6 +751,6 @@ const PdfFilePreview = memo(function PdfFilePreview({ agentId, path, context, re
         {agentId ? null : <ToolbarCopyButton text={shownPath} icon="Link" label="Copy path" tokens={tokens} />}
       </>
     </HoverPreviewHeader>
-    <HoverPreviewBody>{body}</HoverPreviewBody>
+    <HoverPreviewBody filePreview>{body}</HoverPreviewBody>
   </>;
 });

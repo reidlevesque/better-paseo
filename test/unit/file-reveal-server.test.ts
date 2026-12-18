@@ -656,6 +656,40 @@ describe("automatic file.image and file.stat stay within the current workspace",
     expect(escaped.error).toBeTruthy();
   });
 
+  it("reads a verified user upload across pages and refuses unrelated, altered or redirected files", async () => {
+    const image = await revealHandler("file.image");
+    const home = join(root, "uploads-home");
+    const dir = join(home, "uploads", "upload_01234567-0123-4123-8123-0123456789ab");
+    const path = join(dir, "a b.png");
+    await mkdir(dir, { recursive: true });
+    await writeFile(path, PNG_1PX);
+    const text = "[图片 1]\nUploaded file: a b.png\nPath: " + path + "\nMIME: image/png\nSize: " + PNG_1PX.length + " bytes";
+    let type = "user_message";
+    const refetch = async ({ cursor }: { cursor?: unknown }) => cursor
+      ? { entries: [{ item: { type, text } }], hasOlder: false }
+      : { entries: [], hasNewer: true, hasOlder: true, startCursor: { epoch: "a", seq: 2 } };
+    const context = { paseo: { agents: { ref: () => ({
+      refresh: async () => ({ agent: { cwd: workspaceA } }), timeline: { refetch },
+    }) } } };
+    const read = (cwd = workspaceA) => image({ cwd, agentId: "a", path }, context);
+    vi.stubEnv("PASEO_HOME", home);
+    try {
+      await expect(read()).resolves.toMatchObject({ dataUri: "data:image/png;base64," + PNG_1PX.toString("base64") });
+      await expect(read(workspaceB)).resolves.toMatchObject({ dataUri: null });
+      type = "assistant_message";
+      await expect(read()).resolves.toMatchObject({ dataUri: null });
+      type = "user_message";
+      await writeFile(path, Buffer.alloc(PNG_1PX.length));
+      await expect(read()).resolves.toMatchObject({ dataUri: null });
+      await rm(path);
+      await expect(read()).resolves.toMatchObject({ dataUri: null });
+      await symlink(join(workspaceA, "shots", "inside.png"), path);
+      await expect(read()).resolves.toMatchObject({ dataUri: null });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("imports only the chosen image and pins it to its agent and reply after replacement or removal", async () => {
     const image = await revealHandler("file.image");
     const context = { paseo: { agents: { ref: () => ({ refresh: async () => ({ agent: { cwd: workspaceA, provider: "test" } }) }) } } };
@@ -1013,6 +1047,21 @@ describe("automatic file.image and file.stat stay within the current workspace",
       });
     } finally {
       await rm(ws, { recursive: true, force: true });
+    }
+  });
+
+  it("locates workspace-only files without reading their contents or following links out", async () => {
+    const read = await revealHandler("file.text");
+    const input = { cwd: workspaceA, workspaceDirectory: workspaceA, skipContentInWorkspace: true };
+    const image = join(workspaceA, "shots", "inside.png");
+    const source = join(workspaceA, "app.jsonc");
+    await writeFile(source, "{}");
+    for (const path of [image, source]) {
+      await expect(read({ ...input, path })).resolves.toMatchObject({ path, inWorkspace: true, text: null, error: null });
+      await expect(read({ ...input, path, skipContentInWorkspace: false })).resolves.toMatchObject({ text: null, errorKind: "unsupported" });
+    }
+    for (const path of [join(workspaceA, "shots", "escape.png"), join(outsideDir, "secret.png")]) {
+      await expect(read({ ...input, path })).resolves.toMatchObject({ inWorkspace: false, text: null, errorKind: "unsupported" });
     }
   });
 

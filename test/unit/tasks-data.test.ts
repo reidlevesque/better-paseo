@@ -1,3 +1,4 @@
+import { performanceLog } from "../../client/debug/metrics";
 import React from "react";
 import TestRenderer, { act } from "react-test-renderer";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -380,6 +381,7 @@ describe("Tasks data store refresh", () => {
     const fake = createFakePaseo({ agents: [activeAgent("printing", { status: "running", updatedAt: recentIso(1_000), lastUserMessageAt: recentIso(1_000) })] });
     const mounted = await mountTasks(fake, "all");
     try {
+      performanceLog.setEnabled(true);
       const release = fake.holdReady();
       let result: string | undefined;
       await act(async () => {
@@ -397,7 +399,12 @@ describe("Tasks data store refresh", () => {
       expect(mounted.current.byId.get("printing")).toMatchObject({ lane: "running", status: "running" });
       expect(mounted.current.lanes.done.cards.map((card) => card.id)).not.toContain("printing");
       expect(fake.calls.some((call) => call.method === "agents.ref.refresh" && (call.input as { agentId: string }).agentId === "printing")).toBe(true);
+      const metrics = performanceLog.drain();
+      expect(metrics).toContainEqual(expect.objectContaining({ name: "agents.list.resubscribe", count: 4 }));
+      expect(metrics).toContainEqual(expect.objectContaining({ name: "agents.refresh.confirm", count: 1 }));
+      expect(JSON.stringify(metrics)).not.toContain("printing");
     } finally {
+      performanceLog.setEnabled(false);
       mounted.unmount();
     }
   });
@@ -4644,6 +4651,75 @@ describe("Tasks data store", () => {
       }
     });
 
+    it("recovers a failed second workspace page even when every task is on page one", async () => {
+      const fake = createFakePaseo({
+        agents: [activeAgent("a", { status: "running" })],
+        workspaces: [workspace(), ...Array.from({ length: 200 }, (_, index) => makeWorkspace({ id: `z-${index}` }))],
+      });
+      const api = fake.paseo.workspaces as { list: (options: { page?: { cursor?: string } }) => Promise<unknown> };
+      const list = api.list.bind(api);
+      let pages = 0;
+      api.list = async (options) => {
+        if (options.page?.cursor && ++pages <= 2) throw new Error("workspace page failed");
+        return list(options);
+      };
+      vi.useFakeTimers();
+      const mounted = await mountTasks(fake);
+      try {
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        const open = fake.openSubscriptions();
+        for (const attempt of [0, 1]) {
+          expect(pages).toBe(attempt + 1);
+          expect(mounted.current.error).toBe("workspace page failed");
+          expect(mounted.current.workspaces).toHaveLength(200);
+          expect(mounted.current.byId.get("a")?.lane).toBe("running");
+          expect(fake.openSubscriptions()).toBe(open);
+          await act(async () => { await vi.advanceTimersByTimeAsync(LIST_RECOVERY_DELAYS_MS[attempt]!); });
+        }
+        expect(mounted.current.workspaces).toHaveLength(201);
+        expect(mounted.current.error).toBeNull();
+        expect(fake.openSubscriptions()).toBe(open);
+        await act(async () => { await vi.advanceTimersByTimeAsync(LIST_RECOVERY_DELAYS_MS[2]!); });
+        expect(pages).toBe(3);
+      } finally {
+        mounted.unmount();
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps a failed workspace page visible until a complete subscription replaces the stale options", async () => {
+      const fake = createFakePaseo({
+        agents: [activeAgent("a", { status: "running" })],
+        workspaces: [workspace(), makeWorkspace({ id: "z", name: "old" })],
+        workspacePageSize: 1,
+      });
+      vi.useFakeTimers();
+      const mounted = await mountTasks(fake);
+      try {
+        await settle();
+        fake.setWorkspaceSilently(makeWorkspace({ id: "z", name: "new" }));
+        fake.failWorkspacePages(new Error("page failed"));
+        await act(async () => { fake.reconnectSubscriptions(); await flush(48); });
+        fake.failWorkspacePages(null);
+        expect(mounted.current.error).toBe("page failed");
+        const release = fake.holdPages();
+        let refresh!: Promise<unknown>;
+        await act(async () => { refresh = mounted.current.refresh(); await flush(48); });
+        expect(mounted.current.error).toBe("page failed");
+        expect(mounted.current.workspaces.find((option) => option.id === "z")?.name).toBe("old");
+        await act(async () => { release(); await refresh; });
+        expect(mounted.current.error).toBeNull();
+        expect(mounted.current.workspaces.find((option) => option.id === "z")?.name).toBe("new");
+        const calls = () => fake.calls.filter((call) => call.method === "workspaces.list").length;
+        const before = calls();
+        await act(async () => { await vi.advanceTimersByTimeAsync(LIST_RECOVERY_DELAYS_MS[0]!); });
+        expect(calls()).toBe(before);
+      } finally {
+        mounted.unmount();
+        vi.useRealTimers();
+      }
+    });
+
     it("keeps the board's workspaces when a later page cannot be read", async () => {
       const fake = pagedFake();
       const mounted = await mountTasks(fake);
@@ -7727,7 +7803,8 @@ describe("Tasks data store", () => {
       const mounted = await mountTasks(fake, "all");
       const lanes = () => withSubagentCards(mounted.current.lanes);
       try {
-        await act(async () => { await vi.waitFor(() => expect(lanes().review.cards).toHaveLength(3)); });
+        await act(async () => { await vi.waitFor(() => expect(lanes().review.cards.map(card => card.id).sort()).toEqual(["a", "b"])); });
+        expect(mounted.current.byId.get("parent")).toMatchObject({ lane: "running", failedWhileWaiting: true });
         expect(lanes().review.cards.every(card => card.readable)).toBe(true);
         let release!: (value: typeof marks) => void;
         const old = new Promise<typeof marks>(resolve => { release = resolve; });
@@ -7739,7 +7816,7 @@ describe("Tasks data store", () => {
         await act(async () => mounted.current.refreshReads());
         await act(async () => release([]));
         expect(lanes().done.cards).toMatchObject([{ id: "a", status: "failed", readable: false }]);
-        expect(lanes().review.cards.map(card => card.id).sort()).toEqual(["b", "parent"]);
+        expect(lanes().review.cards.map(card => card.id).sort()).toEqual(["b"]);
         marks.push(mark("b"), { agentId: "parent", readAt });
         await act(async () => mounted.current.refreshReads());
         expect(lanes().review.cards).toHaveLength(0);
@@ -8047,7 +8124,9 @@ describe("Tasks data store", () => {
       const settled = doneParent([child("done"), child("unread"), child("failed")]);
       expect(withActiveSubtasks(settled)).toBe(settled);
       const failed = { ...doneParent([child("running")]), lane: "review" as const, status: "failed" as const, error: "API error" };
-      expect(withActiveSubtasks(failed)).toBe(failed);
+      expect(withActiveSubtasks(failed)).toMatchObject({ lane: "running", status: "running", waitingOnSubtasks: true, failedWhileWaiting: true, error: "API error", readable: false });
+      const blocked = { ...failed, children: [child("needs_input")] };
+      expect(withActiveSubtasks(blocked)).toBe(blocked);
       const working = { ...doneParent([child("running")]), lane: "running" as const, status: "running" as const };
       expect(withActiveSubtasks(working)).toBe(working);
       // A failure marked read is done, its reason kept: what it waits on does not make it run.
@@ -8554,6 +8633,7 @@ describe("Tasks data store, archived lane", () => {
       target,
     ], workspaces: [workspace()] });
     const release = fake.holdPageAnswers();
+    performanceLog.setEnabled(true);
     const mounted = await mountArchived(fake, true);
     try {
       expect(fake.calls.some((call) => call.method === "agents.list" && (call.input as { page?: { limit?: number; cursor?: string } }).page?.limit === 200 && Boolean((call.input as { page?: { cursor?: string } }).page?.cursor))).toBe(true);
@@ -8563,7 +8643,14 @@ describe("Tasks data store, archived lane", () => {
         for (let index = 0; index < 32; index += 1) await Promise.resolve();
       });
       expect(mounted.current.byId.get(target.id)?.lane).toBe("running");
+      const metrics = performanceLog.drain();
+      expect(metrics).toContainEqual(expect.objectContaining({ name: "agents.list.history", count: 1 }));
+      expect(metrics).toContainEqual(expect.objectContaining({ name: "agents.list.historyPage", count: 1 }));
+      expect(metrics).toContainEqual(expect.objectContaining({ name: "agents.list.subscribe" }));
+      expect(metrics.filter((m) => m.name.startsWith("agents.list.")).reduce((sum, m) => sum + m.count, 0))
+        .toBe(fake.calls.filter((call) => call.method === "agents.list").length);
     } finally {
+      performanceLog.setEnabled(false);
       release();
       mounted.unmount();
     }
@@ -9071,6 +9158,7 @@ describe("Tasks data store, archived lane", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const board = await mountArchived(fake, false);
     const reads = fake.holdRefreshes();
+    performanceLog.setEnabled(true);
     try {
       fake.forgetAgent(target.id);
       let result: string | undefined;
@@ -9081,6 +9169,7 @@ describe("Tasks data store, archived lane", () => {
       expect(result).toBeUndefined();
       await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
       expect(result).toBe("failed");
+      expect(performanceLog.drain()).toContainEqual(expect.objectContaining({ name: "board.refresh", failed: 1, timeout: 1 }));
       await act(async () => {
         reads();
         for (let index = 0; index < 64; index += 1) await Promise.resolve();
@@ -9090,6 +9179,7 @@ describe("Tasks data store, archived lane", () => {
       expect(result).toBe("done");
       expect(board.current.byId.has(target.id)).toBe(false);
     } finally {
+      performanceLog.setEnabled(false);
       reads();
       board.unmount();
       vi.useRealTimers();
@@ -9528,20 +9618,22 @@ describe("Tasks data store, archived lane", () => {
   });
 
   it("does not restore an evicted task from a historical page after a null by-id read", async () => {
-    const target = activeAgent("evicted", { status: "idle", updatedAt: recentIso(600_000) });
+    const now = Date.now();
+    const timestamp = (ageMs: number) => new Date(now - ageMs).toISOString();
+    const target = activeAgent("evicted", { status: "idle", updatedAt: timestamp(600_000) });
     const fake = createFakePaseo({ agents: [target], workspaces: [workspace()] });
     const board = await mountArchived(fake, false);
     let pages: (() => void) | undefined;
     try {
       await act(async () => {
         for (let index = 0; index < 201; index += 1) {
-          fake.upsertAgent(activeAgent(`new-${index}`, { status: "idle", updatedAt: recentIso(1_000 + index) }));
+          fake.upsertAgent(activeAgent(`new-${index}`, { status: "idle", updatedAt: timestamp(1_000 + index) }));
         }
         for (let index = 0; index < 64; index += 1) await Promise.resolve();
       });
       await act(async () => { await board.current.refresh(); });
       expect(board.current.byId.has(target.id)).toBe(false);
-      fake.setAgentSilently({ ...target, lastError: "failed", updatedAt: recentIso(599_000) });
+      fake.setAgentSilently({ ...target, lastError: "failed", updatedAt: timestamp(599_000) });
       pages = fake.holdPageAnswers();
       let result: string | undefined;
       await act(async () => {
@@ -9550,7 +9642,7 @@ describe("Tasks data store, archived lane", () => {
       });
       fake.forgetAgent(target.id);
       await act(async () => {
-        fake.pushAgentSnapshot({ ...target, updatedAt: recentIso(601_000) });
+        fake.pushAgentSnapshot({ ...target, updatedAt: timestamp(601_000) });
         for (let index = 0; index < 64; index += 1) await Promise.resolve();
       });
       expect(board.current.byId.has(target.id)).toBe(false);
@@ -10395,6 +10487,37 @@ describe("Tasks data store, archived lane", () => {
     } finally {
       vi.useRealTimers();
       mounted.unmount();
+    }
+  });
+
+  it("recovers a failed workspace page on a host without background workspaces", async () => {
+    const fake = createFakePaseo({
+      agents: [activeAgent("a", { status: "running" })],
+      workspaces: [workspace(), makeWorkspace({ id: "z" })],
+      workspacePageSize: 1,
+    });
+    const gate = gateBackgroundLists(fake, () => false);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const mounted = await mountTasks(fake);
+    try {
+      await flushLists();
+      fake.setWorkspaceSilently(makeWorkspace({ id: "zz" }));
+      fake.failWorkspacePages(new Error("page failed"));
+      await act(async () => { fake.reconnectSubscriptions(); });
+      await flushLists();
+      fake.failWorkspacePages(null);
+      expect(mounted.current.error).toBe("page failed");
+      expect(mounted.current.workspaces).toHaveLength(2);
+      const before = gate.plainSubscribes;
+      await advanceRecovery(1, LIST_RECOVERY_DELAYS_MS[0]!);
+      expect(mounted.current.workspaces).toHaveLength(3);
+      expect(mounted.current.error).toBeNull();
+      expect(mounted.current.byId.get("a")?.lane).toBe("running");
+      await advanceRecovery(1, LIST_RECOVERY_DELAYS_MS[1]!);
+      expect(gate.plainSubscribes).toBe(before + 1);
+    } finally {
+      mounted.unmount();
+      vi.useRealTimers();
     }
   });
 

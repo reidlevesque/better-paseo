@@ -276,6 +276,7 @@ const web = {
   row: 0,
   pane: null as { left: number; right: number; contentRight: number } | null,
   preview: false,
+  previewWidth: 0,
   handle: new EventTarget(),
   reserveHost: false,
   timelinePadding: "16px",
@@ -335,7 +336,15 @@ function fakeElement(testID?: string): unknown {
   content.ownerDocument = doc;
   return {
     setAttribute() {}, ownerDocument: doc,
-    closest: (selector: string) => web.preview && selector === '[data-testid="detail-chat"]' ? column : null,
+    closest: (selector: string) => {
+      if (!web.preview) return null;
+      if (selector === '[data-bcdetailchat]') return { getBoundingClientRect: () => ({ top: 56 }) };
+      if (selector === '[data-bckeyowner]') return column;
+      if (selector === '[data-testid="detail-chat"]') return {
+        getBoundingClientRect: () => ({ top: 100, left: web.pane!.right - (web.previewWidth || web.pane!.right - web.pane!.left), right: web.pane!.right }),
+      };
+      return null;
+    },
     get parentElement() {
       if (testID !== "details-pane-probe") return null;
       if (nativeViewport.current) {
@@ -345,7 +354,11 @@ function fakeElement(testID?: string): unknown {
           parentElement: {
             id: "agent-chat-scroll-native-virtualized",
             getBoundingClientRect: () => ({ left, right: left + width, top }),
-            parentElement: null,
+            parentElement: nativeSheet.current && {
+              id: "tasks-board-sheet-clip",
+              getBoundingClientRect: () => nativeSheet.current,
+              parentElement: null,
+            },
           },
         };
       }
@@ -374,6 +387,7 @@ function fakeElement(testID?: string): unknown {
 }
 
 const nativePane: { current: { left: number; width: number } | null } = { current: null };
+const nativeSheet: { current: { left: number; right: number; top: number; bottom: number } | null } = { current: null };
 const nativeViewport: { current: { left: number; width: number; top?: number } | null } = { current: null };
 const mounted: ReactTestRenderer[] = [];
 function render(element: React.ReactElement): ReactTestRenderer {
@@ -482,6 +496,7 @@ beforeEach(() => {
   web.hidden = false;
   web.pane = null;
   web.preview = false;
+  web.previewWidth = 0;
   web.handle = new EventTarget();
   web.reserveHost = false;
   web.timelinePadding = "16px";
@@ -625,6 +640,31 @@ describe("form", () => {
     expect(byTestId(renderer, "details-side")).toBeNull();
   });
 
+  it.each([
+    { compactTitle: true, subtitle: [], height: 44 },
+    { compactTitle: true, subtitle: ["Ready"], height: 64 },
+    { compactTitle: false, subtitle: [], height: 64 },
+  ])("sizes the phone drawer header for %o", async ({ compactTitle, subtitle, height }) => {
+    fake.box.blocks = [block("file", 1, {
+      compactTitle, subtitle, navigable: false, icon: "FileText",
+      render: () => createElement(HoverPreviewHeader, { tokens, icon: "FileText" }),
+    })];
+    const renderer = render(slot());
+    await act(async () => fake.api.open(AGENT, "file"));
+    expect(flat(byTestId(renderer, "details-header")!.props.style).minHeight).toBe(height);
+  });
+
+  it("keeps a single-line file title compact on tablets", async () => {
+    screen.width = 834;
+    fake.box.blocks = [block("file", 1, {
+      compactTitle: true, subtitle: [], navigable: false, icon: "FileText",
+      render: () => createElement(HoverPreviewHeader, { tokens, icon: "FileText" }),
+    })];
+    const renderer = render(slot());
+    await act(async () => fake.api.open(AGENT, "file"));
+    expect(flat(byTestId(renderer, "details-header")!.props.style).minHeight).toBe(44);
+  });
+
   it("reserves the desktop timeline for work details, aligns the chrome and restores it on close", async () => {
     webDesktop();
     screen.width = 1280;
@@ -682,6 +722,30 @@ describe("form", () => {
     act(() => byTestId(renderer, "details-handle")!.props.onPress());
     const height = value(flat(byTestId(renderer, "details-floating")!.props.style).height);
     expect(screen.height - 12 - Number(height)).toBe(preview ? 112 : 24);
+  });
+
+  it.each([360, 640, 798])("aligns the popup to a %i px chat even above a narrower scroller", async (width) => {
+    const keys = webDesktop();
+    heldMotion.enabled = true;
+    heldMotion.holdOpen = true;
+    web.preview = true;
+    web.previewWidth = width;
+    web.pane = { left: 1140, right: 1440, contentRight: 1440 };
+    // A fresh block per width avoids a quiet handover from a previously open preview.
+    const id = `sidebar-slide-${width}`;
+    fake.box.blocks = [block(id, 1)];
+    const renderer = render(slot());
+    await act(async () => fake.api.open(AGENT, id));
+    layOut(renderer, "details-floating", 220);
+    const frame = flat(byTestId(renderer, "details-floating-frame")!.props.style);
+    expect(value((frame.transform as { translateY: unknown }[])[0]!.translateY)).toBe(220);
+    expect(heldMotion.pending.some((item) => item.duration === 280)).toBe(true);
+    expect(flat(byTestId(renderer, "details-stage")!.props.style)).toMatchObject({ left: 1440 - width, width });
+    const panelWidth = Math.min(width - 32, 760);
+    expect(flat(byTestId(renderer, "details-floating-frame")!.props.style)).toMatchObject({ width: panelWidth, left: (width - panelWidth) / 2 });
+    expect(flat(byTestId(renderer, "details-outside")!.props.style).top).toBe(56);
+    expect(flat(byTestId(renderer, "details-floating-scrim")!.props.style).backgroundColor).toBe("rgba(0, 0, 0, 0.2)");
+    expect(keys.press("Backspace").defaultPrevented).toBe(true);
   });
 
   it.each([420, 460])("uses the release position after a move to %i and accepts the next click before timers run", async (lastY) => {
@@ -933,6 +997,36 @@ describe("form", () => {
     } finally {
       nativeViewport.current = null;
       nativePane.current = null;
+    }
+  });
+
+  it.each(["ios", "android"])("bounds the embedded chat overlay to the board sheet on %s", async (os) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+    screen.width = 704;
+    screen.height = 758;
+    nativeViewport.current = { left: 218, width: 470, top: 225 };
+    nativeSheet.current = { left: 210, right: 696, top: 124, bottom: 728 };
+    const context = (VirtualizedList as unknown as { contextType: React.Context<unknown> }).contextType;
+    const list = {
+      getOutermostParentListRef: () => ({
+        getScrollRef: () => ({ measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(218, 225, 470, 400) }),
+      }),
+    };
+    try {
+      const renderer = render(createElement(context.Provider, { value: os === "android" ? list : null }, slot()));
+      await act(async () => fake.api.open(AGENT, "a"));
+      const stage = () => flat(byTestId(renderer, "details-stage")!.props.style);
+      const frame = () => flat(byTestId(renderer, "details-floating-frame")!.props.style);
+      expect(stage()).toMatchObject({ left: 202, width: 502, top: 124, height: 608 });
+      expect(frame()).toMatchObject({ left: 8, width: 486, bottom: 4 });
+      nativeSheet.current = { left: 8, right: 696, top: 100, bottom: 744 };
+      nativeViewport.current = { left: 16, width: 672, top: 201 };
+      await act(async () => byTestId(renderer, "details-pane-probe")!.props.onLayout());
+      expect(stage()).toMatchObject({ left: 0, width: 704, top: 100, height: 648 });
+      expect(frame()).toMatchObject({ left: 8, width: 688, bottom: 4 });
+    } finally {
+      nativeSheet.current = null;
+      nativeViewport.current = null;
     }
   });
 
@@ -1777,6 +1871,20 @@ describe("closing", () => {
     expect(clipboard.copyText).toHaveBeenCalledWith("text of b");
   });
 
+  it("limits the desktop floating scrim and its dismiss target to the conversation", async () => {
+    webDesktop();
+    web.pane = { left: 240, right: 1000, contentRight: 1000 };
+    const renderer = render(slot());
+    await act(async () => fake.api.open(AGENT, "a"));
+    layOut(renderer, "details-floating", 220);
+    const outside = byTestId(renderer, "details-outside")!;
+    expect(flat(byTestId(renderer, "details-stage")!.props.style)).toMatchObject({ left: 240, width: 760 });
+    expect(flat(outside.props.style).top).toBe(100);
+    expect(byTestId(renderer, "details-layer")!.props.pointerEvents).toBe("box-none");
+    act(() => outside.props.onPress());
+    expect(fake.api.close).toHaveBeenCalledWith(AGENT);
+  });
+
   it("catches the pointer on the phone-width web drawer's scrim", () => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
     const renderer = render(slot());
@@ -2063,6 +2171,10 @@ describe("content gestures in the drawer", () => {
     act(() => page.send!({ type: "bp-page-top", top: false }));
     expect(pull(panel, 40)).toBe(false);
     expect(pull(panel, 120, 1100)).toBe(false);
+    act(() => page.send!({ type: "bp-page-more", more: true }));
+    expect(byTestId(renderer, "details-bottom-fade")!.props.pointerEvents).toBe("none");
+    act(() => page.send!({ type: "bp-page-more", more: false }));
+    expect(byTestId(renderer, "details-bottom-fade")).toBeNull();
     act(() => page.send!({ type: "bp-page-top", top: true }));
     expect(pull(panel, 40)).toBe(true);
   });
@@ -2220,6 +2332,16 @@ describe("a phone body at its top", () => {
     });
     return { renderer, body, panel: byTestId(renderer, "details-body")!.props as Handlers };
   }
+
+  it.each(["ios", "android"])("only fades the %s drawer while content remains below", (os) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+    const { renderer, body } = fresh(`fade-${os}`);
+    expect(byTestId(renderer, "details-bottom-fade")!.props.pointerEvents).toBe("none");
+    act(() => { body().onScroll!({ nativeEvent: { contentOffset: { y: 600 }, layoutMeasurement: { height: 300 }, contentSize: { height: 900 } } }); });
+    expect(byTestId(renderer, "details-bottom-fade")).toBeNull();
+    act(() => { body().onContentSizeChange!(390, 1000); });
+    expect(byTestId(renderer, "details-bottom-fade")).not.toBeNull();
+  });
 
   it.each(["ios", "android"])("on %s moves the drawer for a pull down without any scroll event", (os) => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = os;

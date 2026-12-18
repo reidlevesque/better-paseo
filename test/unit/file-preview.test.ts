@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import TestRenderer, { act } from "react-test-renderer";
-import { StyleSheet } from "react-native";
+import { Animated, StyleSheet } from "react-native";
 import "./helpers/quiet-renderer";
 
 vi.mock("react-native", () => import("./helpers/rn-mock"));
@@ -332,7 +332,7 @@ describe("file links in the timeline", () => {
     act(() => button("Open containing folder").props.onPress());
     expect(state.browser).toHaveBeenCalledWith({ cwd: "/repo", path: "/repo/notes.md", reveal: true });
     // Without a column around it the page fills its own box.
-    expect(StyleSheet.flatten(panel().props.style)).toMatchObject({ left: -0, right: -0 });
+    expect(StyleSheet.flatten(panel().props.style)).toMatchObject({ left: 0, right: 0 });
     act(() => button("Copy path").props.onPress());
     await act(async () => {});
     expect(state.copy).toHaveBeenLastCalledWith("/repo/notes.md");
@@ -341,7 +341,7 @@ describe("file links in the timeline", () => {
     expect(readDetails("file-agent").openId).toBeNull();
   });
 
-  it("reaches over the insets of the column around the sidebar", async () => {
+  it("floats a file sized to the sidebar including its column insets", async () => {
     platform.__rnMockOS = "web";
     act(() => { renderer = TestRenderer.create(React.createElement(SidebarFileBleedContext.Provider, { value: { left: 12, right: 16 } },
       React.createElement(SidebarFilePanel, { taskId: "task" },
@@ -349,10 +349,37 @@ describe("file links in the timeline", () => {
     await pressLink("/repo/notes.md");
     const panel = renderer!.root.findAllByProps({ testID: "sidebar-file-panel" })[0]!;
     expect(StyleSheet.flatten(panel.props.style)).toMatchObject({ top: 0, bottom: 0, left: -12, right: -16 });
+    act(() => panel.props.onLayout({ nativeEvent: { layout: { width: 380, height: 800 } } }));
+    const drawer = () => panel.findAll((node) => typeof node.type === "string" && node.props.testID === "details-floating")[0]!;
+    expect(StyleSheet.flatten(drawer().props.style).maxHeight).toBe(394);
+    const timing = vi.spyOn(Animated, "timing");
+    act(() => drawer().props.onLayout({ nativeEvent: { layout: { height: 300 } } }));
+    const frame = panel.findAll((node) => typeof node.type === "string" && node.props.testID === "details-floating-frame")[0]!;
+    expect(timing).toHaveBeenCalledWith(StyleSheet.flatten(frame.props.style).transform[0].translateY, expect.objectContaining({ toValue: 0, duration: 280 }));
+    timing.mockRestore();
+    act(() => panel.props.onLayout({ nativeEvent: { layout: { width: 480, height: 600 } } }));
+    expect(StyleSheet.flatten(drawer().props.style).maxHeight).toBe(294);
+    expect(panel.findAllByProps({ testID: "details-handle" }).length).toBeGreaterThan(0);
+    act(() => renderer!.update(React.createElement(SidebarFileBleedContext.Provider, { value: { left: 12, right: 16 } },
+      React.createElement(SidebarFilePanel, { taskId: "next" }))));
+    expect(renderer!.root.findAllByProps({ testID: "sidebar-file-panel" })).toHaveLength(0);
+  });
+
+  it.each(["ios", "android", "web"])("extends the in-place file chrome across the card gutters on %s", async (os) => {
+    platform.__rnMockOS = "web";
+    updateEnhancerPreferences({ blockDetails: true });
+    act(() => { renderer = TestRenderer.create(React.createElement(SidebarFileBleedContext.Provider, { value: { left: 12, right: 10, inPlace: true } },
+      React.createElement(SidebarFilePanel, { taskId: os },
+        React.createElement(MarkdownView, { text: "[Notes](/repo/notes.md)", tokens, variant: "document", onRevealPath: reveal })))); });
+    platform.__rnMockOS = os;
+    await pressLink("/repo/notes.md");
+    const panel = renderer!.root.findAllByProps({ testID: "sidebar-file-panel" })[0]!;
+    expect(StyleSheet.flatten(panel.props.style)).toMatchObject({ left: -12, right: -10 });
+    for (const testID of ["details-header", "details-toolbar"]) expect(panel.findAllByProps({ testID }).length).toBeGreaterThan(0);
   });
 
   it("starts the sidebar file a little under its toolbar, which casts an edge once the body scrolls", async () => {
-    for (const os of ["web", "ios"]) {
+    for (const os of ["web", "ios", "android"]) {
       // The link renders as on the web; the panel it opens draws for `os`.
       platform.__rnMockOS = "web";
       act(() => { renderer = TestRenderer.create(React.createElement(SidebarFilePanel, { taskId: os },
@@ -365,6 +392,7 @@ describe("file links in the timeline", () => {
       if (os === "web") {
         expect(StyleSheet.flatten(host("hover-preview-body").props.style)).toMatchObject({ marginTop: 0, paddingTop: 8 });
       } else {
+        expect(StyleSheet.flatten(host("hover-preview-body").props.contentContainerStyle).paddingTop).toBe(8);
         const scroll = (y: number) => act(() => host("hover-preview-body").props.onScroll({ nativeEvent: { contentOffset: { x: 0, y },
           contentSize: { width: 400, height: 2000 }, layoutMeasurement: { width: 400, height: 600 } } }));
         scroll(40);
@@ -375,6 +403,38 @@ describe("file links in the timeline", () => {
       act(() => renderer!.unmount());
       renderer = null;
     }
+  });
+
+  it.each(["web", "ios", "android"])("scrolls file padding inside the page and clears the toolbar shadow in source view on %s", async (os) => {
+    platform.__rnMockOS = "web";
+    state.hover = true;
+    state.read.mockResolvedValueOnce({ path: "/repo/page.html", text: "<p>Page</p>", bytes: 11, error: null });
+    act(() => { renderer = TestRenderer.create(React.createElement(SidebarFileBleedContext.Provider, { value: { left: 12, right: 16 } },
+      React.createElement(SidebarFilePanel, { taskId: "scroll" },
+        React.createElement(MarkdownView, { text: "[Page](/repo/page.html)", tokens, variant: "document", onRevealPath: reveal })))); });
+    platform.__rnMockOS = os;
+    await pressLink("/repo/page.html");
+    const host = (id: string) => renderer!.root.find((node) => typeof node.type === "string" && node.props.testID === id);
+    act(() => host("sidebar-file-panel").props.onLayout({ nativeEvent: { layout: { width: 380, height: 800 } } }));
+    const edge = () => StyleSheet.flatten(host("details-toolbar").props.style).boxShadow;
+    const body = () => StyleSheet.flatten(host("hover-preview-body").props[os === "web" ? "style" : "contentContainerStyle"]);
+    const scroll = (top: boolean) => act(() => host("file-html-frame").props.onMessage({ type: "bp-page-scrolled", scrolled: !top }));
+    expect(body().marginTop ?? 0).toBe(0);
+    expect(body().paddingTop).toBe(0);
+    expect(host("file-html-frame").props.html).toContain("root.style.paddingTop");
+    expect(edge()).toBeUndefined();
+    scroll(false);
+    expect(edge()).toBeTruthy();
+    scroll(true);
+    expect(edge()).toBeUndefined();
+    scroll(false);
+    act(() => host("file-html-frame").props.onLoad());
+    expect(edge()).toBeUndefined();
+    scroll(false);
+    act(() => host("details-toolbar").find((node) => String(node.type) === "Pressable" && node.props.accessibilityLabel === "View source").props.onPress());
+    expect(edge()).toBeUndefined();
+    expect(body().paddingTop).toBe(8);
+    expect(body().marginTop ?? 0).toBe(0);
   });
 
   it("lets an HTML page reach the foot of the phone body, while text keeps its own height", async () => {
@@ -389,6 +449,7 @@ describe("file links in the timeline", () => {
       const host = (id: string) => renderer!.root.findAll((node) => typeof node.type === "string" && node.props.testID === id)[0];
       // A scroller's content keeps its own height unless it grows; the frame's flex then had only its 360 minimum.
       expect(StyleSheet.flatten(host("hover-preview-body")!.props.contentContainerStyle).flexGrow).toBe(fills ? 1 : undefined);
+      expect(StyleSheet.flatten(host("hover-preview-body")!.props.contentContainerStyle).paddingHorizontal).toBe(fills ? 0 : 16);
       if (fills) expect(StyleSheet.flatten(host("file-html-preview")!.props.style)).toMatchObject({ flex: 1 });
       act(() => renderer!.unmount());
       renderer = null;
@@ -449,7 +510,7 @@ describe("file links in the timeline", () => {
     state.post.mockReset();
   });
 
-  it("puts an HTML page's source toggle on the right and drops the text size while the page is rendered", async () => {
+  it("puts HTML and Markdown source toggles on the right and drops the text size while the page is rendered", async () => {
     platform.__rnMockOS = "web";
     state.hover = true;
     updateEnhancerPreferences({ blockDetails: true });
@@ -479,12 +540,14 @@ describe("file links in the timeline", () => {
     expect(labels("details-toolbar-end")[0]).toBe("View rendered");
     expect(labels("details-toolbar-start")).toEqual(expect.arrayContaining(sizes));
     expect(labels("details-toolbar-start")).not.toContain("View rendered");
-    // Markdown keeps its toggle beside the wrap toggle, with the text size.
     const back = renderer!.root.findAll((node) => node.props.accessibilityLabel === "Back" && typeof node.props.onPress === "function")[0]!;
     act(() => back.props.onPress());
     await pressLink("/repo/notes.md");
-    expect(labels("details-toolbar-start")).toEqual(expect.arrayContaining([...sizes, "Show raw text"]));
-    expect(labels("details-toolbar-end")).not.toContain("Show raw text");
+    expect(labels("details-toolbar-start")).toEqual(expect.arrayContaining(sizes));
+    expect(labels("details-toolbar-end")[0]).toBe("Show raw text");
+    const source = group("details-toolbar-end").find((node) => String(node.type) === "Pressable" && node.props.accessibilityLabel === "Show raw text");
+    act(() => source.props.onPress());
+    expect(labels("details-toolbar-end")[0]).toBe("Render Markdown");
   });
 
   it("copies a missing sidebar link even when timeline block details are off", async () => {
@@ -715,7 +778,7 @@ describe("file links in the timeline", () => {
     expect(reveal).not.toHaveBeenCalled();
   });
 
-  const renderChat = (href: string, layout = true, hover = true) => {
+  const renderChat = (href: string, layout = true, hover = true, text = `[Source](${href})`) => {
     state.workspaceId = "chat-workspace";
     state.layout = layout;
     state.hover = hover;
@@ -723,10 +786,51 @@ describe("file links in the timeline", () => {
     platform.__rnMockOS = "web";
     act(() => {
       const children = React.createElement(BlockPlacementContext.Provider, { value: { agentId: "file-agent", at: 5, kind: "activity" } },
-        React.createElement(MarkdownView, { text: `[Source](${href})`, tokens, variant: "document" }));
+        React.createElement(MarkdownView, { text, tokens, variant: "document" }));
       renderer = TestRenderer.create(React.createElement(PathProvider, { agentId: "file-agent", reveal, children }));
     });
   };
+
+  it.each(["docs/assets/avatar.png", "macos/Resources/AppIcon.icns", "macos/Resources/Model.usdz"])("opens an inline workspace path beside the chat (%s)", async (relative) => {
+    const path = "/repo/" + relative;
+    renderChat(relative, true, true, "See `" + relative + "`");
+    await pressLink(path);
+    expect(state.read).toHaveBeenCalledExactlyOnceWith({ cwd: "/repo", path, workspaceDirectory: "/repo", skipContentInWorkspace: true });
+    expect(state.open).toHaveBeenCalledExactlyOnceWith(
+      "chat-workspace", { panelId: "paseo/file", params: { path } }, { placement: { type: "beside" } },
+    );
+    expect(reveal).not.toHaveBeenCalled();
+    expect(readDetails("file-agent").openId).toBeNull();
+  });
+
+  it.each(["shot.JPG", "a.jpeg", "art.webp", "demo.gif", "app.jsonc", "main.zig", ".gitignore"])(
+    "opens workspace-only links beside the chat (%s)", async (name) => {
+      renderChat("docs/" + name);
+      await pressLink("/repo/docs/" + name);
+      expect(state.open).toHaveBeenCalledExactlyOnceWith(
+        "chat-workspace", { panelId: "paseo/file", params: { path: "/repo/docs/" + name } }, { placement: { type: "beside" } },
+      );
+    },
+  );
+
+  it.each(["png", "icns", "usdz"])("keeps the path action outside the workspace (%s)", async (extension) => {
+    const path = "/tmp/output." + extension;
+    state.read.mockResolvedValueOnce({ path, text: null, bytes: 0, error: "Not a text file type", errorKind: "unsupported", inWorkspace: false });
+    renderChat(path);
+    await pressLink(path);
+    expect(reveal).toHaveBeenCalledWith(path, expect.any(Function));
+    expect(state.open).not.toHaveBeenCalled();
+    expect(state.error).not.toHaveBeenCalled();
+  });
+
+  it.each([[true, false], [false, true]])("keeps workspace image path actions with layout=%s hover=%s", async (layout, hover) => {
+    renderChat("docs/avatar.png", layout, hover);
+    await pressLink("/repo/docs/avatar.png");
+    expect(state.read).not.toHaveBeenCalled();
+    expect(state.open).not.toHaveBeenCalled();
+    if (hover) expect(reveal).toHaveBeenCalled();
+    else expect(state.copy).toHaveBeenCalledWith("Source");
+  });
 
   it.each([
     ["index.ts", ":12", "/repo/index.ts", { lineStart: 12 }],

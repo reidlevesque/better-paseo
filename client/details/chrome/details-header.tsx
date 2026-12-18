@@ -50,6 +50,8 @@ export function DetailsHeader({ shell, tokens, icon, titleText, title, meta, str
   const text = entry.title || titleText || "";
   const navigable = shell.index > 0 && shell.count > 0;
   const subtitle = subtitleParts(entry, navigable ? `${shell.index} / ${shell.count}` : null);
+  const hasSubtitle = streaming || subtitle.length > 0 || Boolean(meta);
+  const compact = entry.compactTitle && !hasSubtitle;
   const desktopSide = Platform.OS === "web" && pointer && shell.form === "side";
   const window = useWindowDimensions();
   // The phone drawer: its icon and ‹ › × on the sheet's content line, the subtitle under the title.
@@ -78,7 +80,7 @@ export function DetailsHeader({ shell, tokens, icon, titleText, title, meta, str
       testID="details-header"
       {...(shell.headerHandlers ?? {})}
       style={[styles.header, { paddingLeft: inset.left, paddingRight: inset.right,
-        minHeight: desktopSide ? 36 : tabletSide ? 44 : drawer ? DETAILS_HEADER.drawer : DETAILS_HEADER[pointer ? "pointer" : "touch"] },
+        minHeight: desktopSide ? 36 : tabletSide || compact ? DETAILS_HEADER.pointer : drawer ? DETAILS_HEADER.drawer : DETAILS_HEADER[pointer ? "pointer" : "touch"] },
         (desktopSide || tabletSide) && { paddingVertical: 0, borderBottomWidth: 1, borderBottomColor: tokens.border }]}
     >
       {shell.back ? <SpokenLabelsContext.Provider value><ToolbarMetricsContext.Provider value={metrics}>
@@ -94,7 +96,7 @@ export function DetailsHeader({ shell, tokens, icon, titleText, title, meta, str
         <View testID="details-header-title" accessibilityLabel={text || undefined} style={[styles.titleContainer, drawer && styles.titleStacked]}>
           {text ? <Text selectable={false} numberOfLines={1} style={titleStyle}>{text}</Text> : title ?? null}
         </View>
-        {streaming || subtitle.length > 0 || meta ? (
+        {hasSubtitle ? (
           <View testID="details-header-subtitle" style={styles.subtitle}>
             {streaming ? (
               <View testID="details-header-streaming" style={styles.dot}>

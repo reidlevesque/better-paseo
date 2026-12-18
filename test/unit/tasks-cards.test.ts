@@ -1129,11 +1129,14 @@ describe("TaskCardView rows", () => {
     expect(tree.root.findAll((node) => typeof node.type === "string" && (node.props.testID === "task-card-todo-scroll-up" || node.props.testID === "task-card-todo-scroll-down"))).toHaveLength(0);
     expect(hostByTestId(tree.root, "task-card-todo").findAll((node) => (node.type as unknown) === "Icon" && (node.props.name === "ChevronsUp" || node.props.name === "ChevronsDown"))).toHaveLength(0);
 
-    // At top: only bottom fade overlays the obscured bottom edge.
+    // At top: only bottom fade overlays the obscured bottom edge as one continuous gradient.
     expect(topFade()).toHaveLength(0);
     expect(bottomFade()).toHaveLength(1);
     expect(bottomFade()[0]!.props.pointerEvents).toBe("none");
-    expect(flat(bottomFade()[0]!.props.style)).toMatchObject({ position: "absolute", bottom: 0 });
+    expect(bottomFade()[0]!.children).toHaveLength(0);
+    const bottomStyle = flat(bottomFade()[0]!.props.style);
+    expect(bottomStyle).toMatchObject({ position: "absolute", bottom: 0 });
+    expect(bottomStyle.experimental_backgroundImage ?? bottomStyle.backgroundImage).toMatch(/^linear-gradient\(to bottom, rgba\(/);
 
     // Mid-scroll: both top and bottom fades appear.
     await act(async () => scroll().props.onScroll({
@@ -2341,21 +2344,24 @@ describe("TaskCardView context ring", () => {
     await layout(row, 200);
     await layout(textBox, 120);
     expect(fades(tree)).toHaveLength(0);
-    // Text cut off by the ring fades out over its last 20 pt in bands of the card's fill.
+    // Text cut off by the ring fades out over its last 20 pt as one continuous gradient of the card's fill.
     await layout(textBox, 200);
     const fade = fades(tree)[0]!;
-    expect(flat(fade.props.style)).toMatchObject({ position: "absolute", right: 0, width: 20 });
+    const fadeStyle = flat(fade.props.style);
+    expect(fadeStyle).toMatchObject({ position: "absolute", right: 0, width: 20 });
     expect(fade.props.pointerEvents).toBe("none");
-    const bands = fade.children.filter((child): child is ReactTestInstance => typeof child !== "string");
-    expect(bands).toHaveLength(10);
+    expect(fade.children).toHaveLength(0);
     const fill = String(flat(hostByTestId(tree.root, "task-card-sample-running").props.style).backgroundColor);
-    expect(flat(bands[9]!.props.style).backgroundColor).toBe(withAlpha(fill, 1));
-    expect(flat(bands[0]!.props.style).backgroundColor).toBe(withAlpha(fill, 0.1));
+    const expectedGradient = `linear-gradient(to right, ${withAlpha(fill, 0)}, ${fill})`;
+    expect(fadeStyle.experimental_backgroundImage ?? fadeStyle.backgroundImage).toBe(expectedGradient);
     // Hover leaves the fill alone, so the fade stays on that same colour.
     await act(async () => hostByTestId(tree.root, "task-card-sample-running").props.onHoverIn());
     const hovered = String(flat(hostByTestId(tree.root, "task-card-sample-running").props.style).backgroundColor);
     expect(hovered).toBe(fill);
-    expect(flat(fades(tree)[0]!.children.filter((child): child is ReactTestInstance => typeof child !== "string")[9]!.props.style).backgroundColor).toBe(withAlpha(hovered, 1));
+    const hoveredFadeStyle = flat(fades(tree)[0]!.props.style);
+    expect(hoveredFadeStyle.experimental_backgroundImage ?? hoveredFadeStyle.backgroundImage).toBe(
+      `linear-gradient(to right, ${withAlpha(hovered, 0)}, ${hovered})`,
+    );
     // Without a ring the text ends in an ellipsis as before.
     await act(async () => tree.update(noAgentPill({ ...sample("sample-running"), context: null })));
     expect(hostByTestId(tree.root, "task-card-meta-location").props.ellipsizeMode).toBe("tail");
@@ -4898,6 +4904,16 @@ describe("TaskDetailCards", () => {
     expect(texts(hostByTestId(tree.root, "detail-message")).join("")).not.toContain("[完成]");
   });
 
+  it("previews uploads in both human messages and leaves the reply untouched", async () => {
+    const text = "[图片 1]\nUploaded file: pic.png\nPath: /home/alice/.paseo/uploads/upload_01234567-0123-4123-8123-0123456789ab/pic.png\nMIME: image/png\nSize: 12 bytes";
+    const read = { prompt: { state: "ready", text } as const, load: vi.fn() };
+    const tree = await render(details(sample("sample-failed"), { firstPrompt: read, humanMessage: { ...read, prompt: { state: "ready", text: "Again\n" + text.replaceAll("pic.png", "two.png") } }, lastMessage: read }, "zh"));
+    for (const id of ["detail-prompt", "detail-human"]) {
+      expect(hostByTestId(tree.root, id).findAll(node => node.props.testID === "timeline-image-wrapper").length).toBeGreaterThan(0);
+    }
+    expect(tree.root.findAllByType(MarkdownView).map(node => node.props.text)).toEqual(["Again", text]);
+  });
+
   it("shows a bridge message's own words in the prompt and sent message, the bridge's text folded", async () => {
     const load = vi.fn();
     const read = (text: string) => ({ prompt: { state: "ready", text } as const, load });
@@ -5763,6 +5779,16 @@ describe("TaskCardView chrome", () => {
     expect(texts(hostByTestId(tree.root, "task-card-reason"))).toEqual([card.error]);
     await act(async () => tree.update(cardElement({ ...card, error: "API Error: 529 Overloaded", stoppedManually: true })));
     expect(tree.root.findAll((node) => node.props.testID === "task-card-error-action")).toHaveLength(0);
+  });
+
+  it("keeps a failed parent red while its children run, even without error text", async () => {
+    const tokens = buildTaskTokens(LIGHT.colors);
+    const card = { ...sample("sample-running"), waitingOnSubtasks: true, failedWhileWaiting: true, error: null };
+    const tree = await render(cardElement(card));
+    expect(flat(hostByTestId(tree.root, "task-card-sample-running").props.style).borderColor).toBe(tokens.card.failedBorder);
+    await act(async () => tree.update(cardElement({ ...card, error: "Worker failed" })));
+    const reason = tree.root.find((node) => (node.type as unknown) === "Text" && node.props.children === "Worker failed");
+    expect(flat(reason.props.style).color).toBe(tokens.danger);
   });
 
   it("tints a failed card in danger red, unless it is the sidebar's card", async () => {

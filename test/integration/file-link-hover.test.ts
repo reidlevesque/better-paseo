@@ -84,14 +84,19 @@ it.skipIf(!runnable)("shows a Markdown file card with its size and runs its acti
     expect(fileMargins.every((value) => parseFloat(value) > 0)).toBe(true);
     await page.keyboard.press("ControlOrMeta+c");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("打开插件首页预览，");
-    const { fragments, originalStyle } = await link.evaluate((element) => {
+    const originalStyle = await link.evaluate((element) => {
+      window.getSelection()!.removeAllRanges();
       const paragraph = element.parentElement!;
       const originalStyle = paragraph.style.cssText;
       paragraph.style.display = "block";
       paragraph.style.width = "7em";
-      const fragments = Array.from(element.getClientRects(), ({ left, right, top, bottom }) => ({ left, right, top, bottom }));
-      return { fragments, originalStyle };
+      return originalStyle;
     });
+    // Reflow can move the first link above the visible part of a bottom-aligned reply.
+    await link.evaluate((node) => node.scrollIntoView({ block: "center", behavior: "instant" }));
+    await link.scrollIntoViewIfNeeded();
+    const fragments = await link.evaluate((element) =>
+      Array.from(element.getClientRects(), ({ left, right, top, bottom }) => ({ left, right, top, bottom })));
     expect(fragments.length).toBeGreaterThan(1);
     const card = page.getByRole("dialog", { name: filename, exact: true });
     for (const fragment of [fragments[0]!, fragments[1]!]) {
@@ -182,16 +187,43 @@ it.skipIf(!runnable)("shows a Markdown file card with its size and runs its acti
     fs.unlinkSync(opened);
     await panel.getByRole("button", { name: "Open containing folder" }).click();
     await expect.poll(() => fs.existsSync(opened) && fs.readFileSync(opened, "utf8").trimEnd()).toBe(directory);
-    await panel.getByRole("button", { name: "Close details" }).click();
+    await panel.getByTestId("details-floating").getByRole("button", { name: "Close details" }).click();
     await reply.getByRole("link", { name: path.join(directory, "notes.md"), exact: true }).click();
     await panel.getByText("Sidebar report", { exact: true }).waitFor();
-    await panel.getByRole("button", { name: "Close details" }).click();
+    const floating = panel.getByTestId("details-floating");
+    const handle = floating.getByTestId("details-handle");
+    const available = (await panel.boundingBox())!.height - 12;
+    const height = async () => (await floating.boundingBox())!.height;
+    await expect.poll(height).toBeCloseTo(Math.round(available * 0.5), 0);
+    await handle.click();
+    await expect.poll(height).toBeCloseTo(Math.round(available - 24), 0);
+    await handle.click();
+    await expect.poll(height).toBeCloseTo(Math.round(available * 0.5), 0);
+    await handle.hover();
+    const grip = (await handle.boundingBox())!;
+    const x = grip.x + grip.width / 2;
+    await page.mouse.move(x, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x, grip.y + 160, { steps: 15 });
+    await page.mouse.up();
+    await panel.waitFor({ state: "hidden", timeout: 3000 });
+    await reply.getByRole("link", { name: path.join(directory, "notes.md"), exact: true }).click();
+    await floating.waitFor();
+    await panel.getByTestId("details-outside").click({ position: { x: 40, y: 24 } });
+    await panel.waitFor({ state: "hidden", timeout: 3000 });
     const previewLink = reply.getByRole("link", { name: preview, exact: true });
     for (const inside of [false, true]) {
       for (const key of ["Escape", "Backspace"]) {
         await previewLink.click();
         const frame = panel.frameLocator("iframe");
         await frame.getByText("Preview body").waitFor();
+        if (!inside && key === "Escape") {
+          await expect.poll(height).toBeCloseTo(Math.round(available * 0.5), 0);
+          const before = (await panel.locator("iframe").boundingBox())!.height;
+          await handle.click();
+          await expect.poll(height).toBeCloseTo(Math.round(available - 24), 0);
+          expect((await panel.locator("iframe").boundingBox())!.height).toBeGreaterThan(before);
+        }
         if (inside) {
           const field = frame.locator("input");
           await field.press("End");
