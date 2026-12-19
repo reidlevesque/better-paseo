@@ -292,15 +292,16 @@ const sidebarThemeColors = (theme as { colors: { accent: string; border: string 
 let renderer: ReturnType<typeof TestRenderer.create> | undefined;
 const openAgent = vi.fn();
 
-function screen(compact: boolean, params: Record<string, string> = {}, boardTheme: unknown = theme, setTitle?: (title: string | null) => void) {
+function screen(compact: boolean, params: Record<string, string> = {}, boardTheme: unknown = theme, setTitle?: (title: string | null) => void, safeAreaInsets?: { bottom: number }) {
   return React.createElement(TasksBoardScreen, {
     ...(setTitle ? { setTitle } : {}),
+    ...(safeAreaInsets ? { safeAreaInsets } : {}),
     theme: boardTheme as never,
     host: { id: "host-1", label: "Local" },
     layout: { compact, platform: compact ? "ios" : "web" },
     navigation: { openAgent, openWorkspace: vi.fn() },
     params,
-  });
+  } as React.ComponentProps<typeof TasksBoardScreen>);
 }
 
 function textOf(node: ReactTestInstance | string): string {
@@ -3941,7 +3942,7 @@ describe("Tasks board, desktop", () => {
     }
   });
 
-  it.each(["web", "ios", "android"])("on %s drags the sheet by a 24 px strip across its width, and shows the grabber held from the touch down until it lets go", (os) => {
+  it.each(["web", "ios", "android"])("on %s drags the sheet by a 16 px strip across its width, and shows the grabber held from the touch down until it lets go", (os) => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
     const timings = holdTimings();
     try {
@@ -3953,8 +3954,9 @@ describe("Tasks board, desktop", () => {
       timings.finish(timings.slide().at(-1)!);
       const handle = () => renderer!.root.find((node) => (node.type as unknown) === "Pressable" && node.props.testID === "board-sheet-handle");
       const strip = handle().parent!.parent!;
-      // The strip is the sheet's first row, as wide as the sheet; the handle fills it. Its height is the host sheet's.
-      expect(StyleSheet.flatten(strip.props.style)).toMatchObject({ height: 24 });
+      // The strip is the sheet's first row, as wide as the sheet; the handle fills it.
+      expect(StyleSheet.flatten(strip.props.style)).toMatchObject({ height: 16 });
+
       expect(StyleSheet.flatten(strip.props.style).width).toBeUndefined();
       expect(StyleSheet.flatten(handle().props.style)).toMatchObject({ flex: 1 });
       // The grip's runs: 90 ms in, 160 ms out (the sheet's own run 200-280 ms).
@@ -6757,11 +6759,12 @@ describe("Tasks board, tablet filters", () => {
     expect(style).toMatchObject({ position: "absolute", top: StyleSheet.flatten(hostsById("tablet-toolbar")[0]!.props.style).height as number + 6, right: 12 });
     expect(Number(style.width)).toBeLessThanOrEqual(width - 24);
     expect(style.width).toBe(Math.min(Math.round(320 * Math.max(1, base / 14)), width - 24));
-    expect(style.height).toBe(Math.min(600, height * 0.8));
+    const expectedHeight = Math.min(600, Math.min(height * 0.8, height - 14));
+    expect(style.height).toBe(expectedHeight);
     const frames = measureHostTree(panel, { width });
     const panelFrame = frames.get(panel)!;
     const footerFrame = frames.get(hostsById("filter-sheet-footer")[0]!)!;
-    expect(panelFrame.height).toBe(Math.min(600, height * 0.8));
+    expect(panelFrame.height).toBe(expectedHeight);
     expect(footerFrame.top + footerFrame.height).toBeLessThanOrEqual(panelFrame.top + panelFrame.height);
     expect(frames.get(hostsById("filter-sheet-scroll")[0]!)!.height).toBeGreaterThan(0);
     expect(renderer!.root.findAll((node) => (node.type as unknown) === "Modal")).toHaveLength(0);
@@ -6798,9 +6801,9 @@ describe("Tasks board, tablet filters", () => {
     layOut(800);
     act(() => hostsById("toolbar-filters")[0]!.props.onPress());
     act(() => hostsById("filter-sheet-workspaces-toggle")[0]!.props.onPress());
-    for (const height of [400, 750, 1100, 300]) {
+    for (const height of [400, 750, 1100, 300, 60]) {
       act(() => hostsById("tasks-board-area")[0]!.props.onLayout({ nativeEvent: { layout: { width: 800, height } } }));
-      expect(StyleSheet.flatten(hostsById("tablet-filter-popover")[0]!.props.style).height).toBe(Math.min(600, height * 0.8));
+      expect(StyleSheet.flatten(hostsById("tablet-filter-popover")[0]!.props.style).height).toBe(Math.min(600, Math.max(0, Math.min(height * 0.8, height - 14))));
       expect(hostsById("filter-sheet-workspaces-toggle")[0]!.props.accessibilityState.expanded).toBe(true);
       expect(hostParentOf(hostsById("filter-sheet-footer")[0]!)).toBe(hostParentOf(hostsById("filter-sheet-scroll")[0]!));
     }
@@ -8140,6 +8143,24 @@ describe("Tasks board, phone", () => {
     expect(hostsById("phone-scroll-actions")).toHaveLength(0);
   });
 
+  it("pads phone list end space and floating scroll action by safeAreaInsets.bottom for edge-to-edge hosts", () => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = "ios";
+    act(() => { renderer = TestRenderer.create(screen(true, {}, theme, undefined, { bottom: 34 })); });
+    const list = () => renderer!.root.findAll((node) => (node.type as unknown) === "FlatList")[0]!;
+    const container = () => hostParentOf(list())!;
+    const endSpace = () => (list().props.contentContainerStyle as { paddingBottom: number }).paddingBottom;
+    act(() => container().props.onLayout({ nativeEvent: { layout: { height: 500 } } }));
+    // Base end space (46) + safeAreaInsets.bottom (34) = 80.
+    expect(endSpace()).toBe(80);
+    act(() => list().props.onContentSizeChange(390, 1080));
+    expect(hostsById("phone-scroll-actions")).toHaveLength(0);
+    act(() => list().props.onContentSizeChange(390, 1081));
+    expect(hostsById("phone-scroll-actions")).toHaveLength(1);
+    const actions = StyleSheet.flatten(hostsById("phone-scroll-actions")[0]!.props.style) as { bottom: number };
+    expect(actions.bottom).toBe(24 + 34);
+    expect(endSpace()).toBe(24 + 48 + 12 + 34);
+  });
+
   it("names the bottom shortcut for the loaded end of a lane with more pages, and loads no page itself", () => {
     const scrollToOffset = vi.fn();
     const scrollToIndex = vi.fn();
@@ -8768,9 +8789,11 @@ describe("Tasks board, phone", () => {
     expect(StyleSheet.flatten(scroll.props.style).marginRight).toBe(os === "web" ? 0 : -12);
     expect(scroll.props.contentContainerStyle).toEqual(os === "web" ? undefined : { paddingRight: 12 });
     // The cards reach 12 from the sheet's sides; the bar's buttons stand on the 16 content line.
-    // The stepper's row already leaves room above the card: 4 under it.
+    // The compact 32pt stepper sits flush under the host header with 2pt above the card.
     expect(hostsById("sheet-stepper")).toHaveLength(1);
-    expect(StyleSheet.flatten(hostsById("sheet-card-frame")[0]!.props.style)).toMatchObject({ paddingHorizontal: 12, paddingTop: 4 });
+    expect(StyleSheet.flatten(hostsById("sheet-stepper")[0]!.props.style)).toMatchObject({ minHeight: 32, paddingHorizontal: 7 });
+    expect(StyleSheet.flatten(hostsById("sheet-card-frame")[0]!.props.style)).toMatchObject({ paddingHorizontal: 12, paddingTop: 2 });
+
     expect(StyleSheet.flatten(bar.props.style).paddingHorizontal).toBe(16);
     // The card pads its text 12, 4 past that line: the header, the section rows and the tabs.
     expect(StyleSheet.flatten(hostsById("detail-header")[0]!.props.style)).toMatchObject({ paddingLeft: 12 });
@@ -10008,26 +10031,62 @@ describe("Tasks sidebar entry", () => {
     }
   });
 
-  it("shows count-only overview tips and clears filters without opening hidden tasks", () => {
+  it("shows count-only overview tips and clears filters without opening hidden tasks or navigating to the board", () => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
+    const storage = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) });
+    try {
+      sidebarSupport.enabled = true;
+      const filtered: BoardParams = { ...EMPTY_PARAMS, query: "deploy", labels: ["missing-label"], sort: { key: "title", direction: "asc" } };
+      rememberBoardRoute("host-1", encodeBoardParams({ ...EMPTY_PARAMS, sort: filtered.sort }), filtered);
+      rememberBoardParams("host-1", filtered);
+      const open = vi.fn();
+      mountEntry(null, open);
+      const count = hostsById("hidden-tasks-count")[0]!;
+      expect(count.props.dataSet.bctip).toMatch(/^\d+ hidden tasks?$/);
+      const reset = hostsById("hidden-tasks-reset")[0]!;
+      expect(reset.props.dataSet.bctip).toBe("Clear filters");
+      act(() => count.props.onHoverIn());
+      const frame = StyleSheet.flatten(reset.props.style);
+      expect(frame).toMatchObject({ width: frame.height, borderRadius: frame.height / 2 });
+      expect(StyleSheet.flatten(count.props.style)).toMatchObject({
+        height: frame.height, borderRadius: 7, paddingHorizontal: (frame.width - 16) / 2,
+      });
+      act(() => reset.props.onPress());
+      expect(renderer!.root.findAllByType(Modal)).toHaveLength(0);
+      expect(open).not.toHaveBeenCalled();
+      expect(boardClearCount("host-1")).toBe(1);
+      expect(lastBoardParams("host-1")).toEqual({ ...EMPTY_PARAMS, sort: filtered.sort });
+      expect(hostsById("hidden-tasks-reset")).toHaveLength(0);
+      expect(hostsById("hidden-tasks-count")).toHaveLength(0);
+      // Opening the board later restores the cleared route instead of stale cached filters.
+      act(() => renderer!.unmount());
+      act(() => { renderer = TestRenderer.create(screen(false, encodeBoardParams(lastBoardParams("host-1")))); });
+      layOut(1600);
+      expect(lastBoardParams("host-1")).toEqual({ ...EMPTY_PARAMS, sort: filtered.sort });
+      expect(hostsById("desktop-toolbar-search")[0]!.find((node) => (node.type as unknown) === "TextInput").props.value).toBe("");
+      expect(hostsById("desktop-toolbar-search-summary")).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("clears filters on an open board from the overview reset button without reopening the route", () => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
     sidebarSupport.enabled = true;
-    rememberBoardParams("host-1", { ...EMPTY_PARAMS, labels: ["missing-label"] });
     const open = vi.fn();
-    mountEntry(null, open);
-    const count = hostsById("hidden-tasks-count")[0]!;
-    expect(count.props.dataSet.bctip).toMatch(/^\d+ hidden tasks?$/);
-    const reset = hostsById("hidden-tasks-reset")[0]!;
-    expect(reset.props.dataSet.bctip).toBe("Clear filters");
-    act(() => count.props.onHoverIn());
-    const frame = StyleSheet.flatten(reset.props.style);
-    expect(StyleSheet.flatten(count.props.style)).toMatchObject({
-      height: frame.height, borderRadius: frame.borderRadius, paddingHorizontal: (frame.width - 16) / 2,
+    const sidebar = React.createElement(TasksSidebarEntry, {
+      theme, host: { id: "host-1", label: "Local" }, layout: { compact: false, platform: "web" },
+      currentScreen: { screenId: "tasks", params: {} }, openScreen: open, openPopover: vi.fn(),
     });
+    act(() => { renderer = TestRenderer.create(React.createElement(React.Fragment, null, sidebar, screen(false, { label: "missing-label" }))); });
+    layOut(1600);
+    const reset = hostsById("hidden-tasks-reset")[0]!;
     act(() => reset.props.onPress());
-    expect(renderer!.root.findAllByType(Modal)).toHaveLength(0);
-    expect(open).toHaveBeenCalledExactlyOnceWith({ screenId: "tasks", params: {} });
+    expect(open).not.toHaveBeenCalled();
+    expect(boardClearCount("host-1")).toBe(1);
+    expect(lastBoardParams("host-1")).toEqual(EMPTY_PARAMS);
     expect(hostsById("hidden-tasks-reset")).toHaveLength(0);
-    expect(hostsById("hidden-tasks-count")).toHaveLength(0);
   });
 
   it("opens the board from the card surface and highlights the subtask toggle independently", () => {

@@ -67,9 +67,11 @@ export function hiddenExampleCard(language: "en" | "zh"): TaskCard {
  * Tasks the board's filters leave out of the sidebar counts. Each one is the
  * board's own card. `onClearFilters` adds the dialog's way back to a full
  * board: the board's own clear-filters action, without touching the subtask
- * switch. Omitted in the settings preview, whose example card is not on a board.
+ * switch. `onResetFilters` clears filters directly from the overview header
+ * without switching away from the current screen. Omitted in the settings
+ * preview, whose example card is not on a board.
  */
-export function HiddenCount({ tasks, theme, language, fields, compact = false, overview = false, hostId, onClearFilters, clearLabel = language === "zh" ? "清除筛选" : "Clear filters" }: { tasks: readonly TaskCard[]; theme: PluginTheme; language: "en" | "zh"; fields: CardSettings; compact?: boolean; overview?: boolean; hostId?: string; onClearFilters?(): void; clearLabel?: string }) {
+export function HiddenCount({ tasks, theme, language, fields, compact = false, overview = false, hostId, onClearFilters, onResetFilters, clearLabel = language === "zh" ? "清除筛选" : "Clear filters" }: { tasks: readonly TaskCard[]; theme: PluginTheme; language: "en" | "zh"; fields: CardSettings; compact?: boolean; overview?: boolean; hostId?: string; onClearFilters?(): void; onResetFilters?(): void; clearLabel?: string }) {
   const { hovered, hoverProps } = useHover();
   const [open, setOpen] = useState(false);
   const [hasMore, setHasMore] = useState(false);
@@ -107,10 +109,10 @@ export function HiddenCount({ tasks, theme, language, fields, compact = false, o
   </>;
   const touch = Platform.OS !== "web";
   const buttonSize = touch ? 36 : 28;
-  const buttonFrame = { height: buttonSize, marginVertical: touch ? -8 : -4, borderRadius: 7 };
+  const buttonFrame = { height: buttonSize, marginVertical: touch ? -8 : -4 };
   const overviewHover = overview && !touch;
   const countStyle = overviewHover
-    ? { ...buttonFrame, paddingHorizontal: 6, marginHorizontal: -4, gap: 7 }
+    ? { ...buttonFrame, borderRadius: 7, paddingHorizontal: 6, marginHorizontal: -4, gap: 7 }
     : { ...inlineTextStyle, gap: 3 };
   const scale = useTasksFontScale();
   const anchor = useRef<View>(null);
@@ -127,7 +129,7 @@ export function HiddenCount({ tasks, theme, language, fields, compact = false, o
       </View>
       <Text style={{ fontSize: HOST_FONT.sm, color: theme.colors.foregroundMuted, fontVariant: ["tabular-nums"] }}>{tasks.length}</Text>
     </Pressable>
-    {overview && onClearFilters ? (
+    {overview && (onResetFilters ?? onClearFilters) ? (
       <HoverControl
         {...tipProps(clearLabel)}
         testID="hidden-tasks-reset"
@@ -135,8 +137,8 @@ export function HiddenCount({ tasks, theme, language, fields, compact = false, o
         accessibilityLabel={clearLabel}
         base={theme.colors.surface0}
         foreground={theme.colors.foreground}
-        onPress={onClearFilters}
-        style={{ ...buttonFrame, width: buttonSize, alignItems: "center", justifyContent: "center" }}
+        onPress={onResetFilters ?? onClearFilters}
+        style={{ ...buttonFrame, width: buttonSize, borderRadius: buttonSize / 2, alignItems: "center", justifyContent: "center" }}
       >
         <Icon name="RotateCcw" size={16} color={theme.colors.foregroundMuted} />
       </HoverControl>

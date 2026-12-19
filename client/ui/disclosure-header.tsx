@@ -142,8 +142,6 @@ export function RowText({ part, style, ...props }: TextProps & { part: keyof Row
 
 const ACTION_GAP = space.xs;
 
-export const TIMELINE_CARD_ACTION_SLOTS = 3;
-
 export interface DisclosureHeaderProps {
   expanded: boolean;
   onToggle(): void;
@@ -201,6 +199,8 @@ export interface DisclosureHeaderProps {
   meta?: ReadonlyArray<string | ReactNode>;
   /** A view before the meta Text that cannot be a span (a pressable path). */
   metaLead?: ReactNode;
+  /** A view after the meta Text that cannot be a span (a status icon). */
+  metaTrail?: ReactNode;
   /** Row-end buttons keep their slots when hovering or tabbing into the row. */
   actions?: ReactNode;
   /** Overlay the actions on a timeline row without a card surface. */
@@ -314,6 +314,7 @@ export function DisclosureHeader({
   count,
   meta,
   metaLead,
+  metaTrail,
   actions,
   overlayActions: overlayRowActions = false,
   actionsOnTouch = false,
@@ -651,6 +652,11 @@ export function DisclosureHeader({
                 {countedTarget}
                 {metaLead}
                 {metaText}
+                {metaTrail !== null && metaTrail !== undefined ? (
+                  target === undefined && metaLead === undefined && metaText === null ? (
+                    <View style={styles.pushRight}>{metaTrail}</View>
+                  ) : metaTrail
+                ) : null}
                 {!floatActions ? rowActions : null}
                 {detailsEnabled && !inert ? (
                   <Pressable testID="details-chevron" accessibilityRole="button"

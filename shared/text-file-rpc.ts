@@ -2,7 +2,9 @@ import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import { isNetworkOrDevicePath } from "./network-path";
 
-const MARKDOWN_EXTENSIONS = new Set(["md", "markdown", "mdx", "mdown", "mkd"]);
+export const TEXT_PREVIEW_MIB = 2;
+
+export const MARKDOWN_EXTENSIONS = new Set(["md", "markdown", "mdx", "mdown", "mkd"]);
 
 /**
  * Types the plugin can read as text for its own details panel. Passing
@@ -41,13 +43,15 @@ export function previewsAsText(path: string): boolean {
 
 // Hand these to Paseo's image or source panel by path only. They never
 // authorize a text read, including when a symlink leads out of the workspace.
-const WORKSPACE_PANEL_EXTENSIONS = new Set([
-  "png", "jpg", "jpeg", "gif", "webp", "icns", "usdz",
+const WORKSPACE_TEXT_EXTENSIONS = [
   "groovy", "cxx", "hh", "hxx", "csx", "fs", "fsx",
   "r", "jl", "pl", "pm", "ex", "exs", "erl", "hrl", "clj", "hs", "zig", "nim", "v", "sol",
   "astro", "styl", "graphqls", "gql", "prisma", "ipynb", "pyi", "pyx", "bat", "cmd",
   "xcconfig", "pbxproj", "xcstrings", "strings", "entitlements", "mk",
   "tf", "hcl", "nix", "lock", "jsonc", "geojson", "tex", "srt", "vtt",
+];
+const WORKSPACE_PANEL_EXTENSIONS = new Set([
+  ...WORKSPACE_TEXT_EXTENSIONS, "png", "jpg", "jpeg", "gif", "webp", "icns", "usdz",
 ]);
 const WORKSPACE_PANEL_NAMES = new Set([
   ".gitignore", ".gitattributes", ".gitmodules", ".dockerignore", ".editorconfig", ".prettierignore",

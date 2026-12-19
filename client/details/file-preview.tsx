@@ -4,7 +4,7 @@ import { useRpc } from "../debug/use-rpc";
 import * as pluginClient from "@getpaseo/plugin/client";
 import { useToast } from "@getpaseo/plugin/client/ui";
 import { isHtmlPath, revealPathRpc } from "../../shared/file-rpc";
-import { isMarkdownPath, isPdfPath, isSvgPath, pdfFileRpc, previewsAsText, textFileRpc, workspacePanelOnly, type TextFileErrorKind } from "../../shared/text-file-rpc";
+import { TEXT_PREVIEW_MIB, isMarkdownPath, isPdfPath, isSvgPath, pdfFileRpc, previewsAsText, textFileRpc, workspacePanelOnly, type TextFileErrorKind } from "../../shared/text-file-rpc";
 import { copyOpenerFallback, fileOpenError } from "../i18n/file-open-error";
 import { BlockPlacementContext, DetailsShellContext, type BlockEntry, type Detent, type DetailsShellValue, type DetailsZoom } from "./contracts";
 import { FloatingPanel } from "./shell/floating-panel";
@@ -49,13 +49,13 @@ const FILE_ERRORS: Record<TextFileErrorKind, { en: string; zh: string }> = {
   missing: { en: "The file does not exist on the daemon host", zh: "daemon 主机上没有这个文件" },
   ambiguous: { en: "Multiple matching files in workspace; specify a fuller path", zh: "工作区内存在多个同名文件，请指定更完整的路径" },
   not_file: { en: "Not a file", zh: "不是文件" },
-  too_large: { en: "The file is larger than 1 MB; open it in the editor", zh: "文件超过 1 MB，请用编辑器打开" },
+  too_large: { en: `The file exceeds ${TEXT_PREVIEW_MIB} MiB. Open it in the editor.`, zh: `文件超过 ${TEXT_PREVIEW_MIB} MiB，请用编辑器打开` },
   binary: { en: "Not a text file", zh: "不是文本文件" },
   read_failed: { en: "Could not read the file", zh: "无法读取文件" },
 };
 
 const STRINGS = {
-  htmlTooLarge: { en: "The HTML file is larger than 10 MB", zh: "HTML 文件超过 10 MB" },
+  htmlTooLarge: { en: "The HTML file is larger than 20 MiB", zh: "HTML 文件超过 20 MiB" },
   loading: { en: "Loading…", zh: "正在读取…" },
 };
 
@@ -342,7 +342,7 @@ type FileLayout = {
     options?: { placement?: { type: "beside" | "explorer" | "focused" }; intent?: "reveal" | "new" | "background" },
   ): void;
 };
-const useFileLayout = "useWorkspaceLayout" in pluginClient && typeof pluginClient.useWorkspaceLayout === "function"
+export const useFileLayout = "useWorkspaceLayout" in pluginClient && typeof pluginClient.useWorkspaceLayout === "function"
   ? pluginClient.useWorkspaceLayout as (workspaceId: string) => FileLayout
   : () => null;
 
@@ -403,14 +403,18 @@ export function useFilePreview(context: FilePreviewContext, knownPath?: string):
   if (!sidebar && (!placement || !blockDetails)) return null;
   if (paths.foreign) {
     const { remoteHostId, cwd = "" } = paths;
-    if (!sidebar || !remoteHostId || !readHost || !hostHtmlFrame()) return null;
-    if (knownPath !== undefined && !isHtmlPath(fileLocation(knownPath).path)) return null;
-    return (target) => {
+    if (!sidebar || !remoteHostId || !readHost) return null;
+    const htmlAllowed = hostHtmlFrame() !== null;
+    if (knownPath !== undefined) {
+      const file = previewTarget(knownPath, cwd, false);
+      if (!file || (isHtmlPath(file.path) && !htmlAllowed)) return null;
+    }
+    return (target, onMissing, onUnreadable) => {
       const file = previewTarget(target, cwd, false);
-      if (!file || !isHtmlPath(file.path)) return false;
-      const { path } = file;
+      if (!file || (isHtmlPath(file.path) && !htmlAllowed)) return false;
+      const path = resolveLocalLink(file.path, cwd);
       const load = loadTextFile(path, (next) => readHost(remoteHostId, { cwd, path: next }), remoteHostId);
-      sidebar({ path, context, remoteHostId, reveal: undefined, bundle: false }, load);
+      sidebar({ path, context, remoteHostId, reveal: undefined, bundle: false }, load, onMissing, onUnreadable);
       return true;
     };
   }
@@ -565,7 +569,7 @@ function previewTarget(target: string, cwd: string, allowPdf: boolean, allowWork
   return { ...location, pdf, panelOnly };
 }
 
-function folderOf(path: string): string {
+export function folderOf(path: string): string {
   const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   return cut > 0 ? path.slice(0, cut) : cut === 0 ? "/" : "";
 }

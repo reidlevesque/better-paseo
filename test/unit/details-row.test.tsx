@@ -373,18 +373,24 @@ describe("tool menu copy order", () => {
 const todo = { id: "todo", phaseName: "Checklist Progress", tasks: [{ id: "t", title: "Fix the bug", status: "pending" as const, phase: "" }] };
 describe("other detail callers", () => {
   it.each([
-    { exitCode: 0, timelineCard: false, mark: null },
-    { exitCode: 2, timelineCard: false, mark: "✗ 2" },
-    { exitCode: 0, timelineCard: true, mark: null },
-    { exitCode: 2, timelineCard: true, mark: "✗ 2" },
-  ])("renders exit $exitCode on the row (timelineCard=$timelineCard)", ({ exitCode, timelineCard, mark }) => {
+    { exitCode: 0, timelineCard: false, codeText: null },
+    { exitCode: 2, timelineCard: false, codeText: "2" },
+    { exitCode: 0, timelineCard: true, codeText: null },
+    { exitCode: 2, timelineCard: true, codeText: "2" },
+  ])("renders exit $exitCode on the row (timelineCard=$timelineCard)", ({ exitCode, timelineCard, codeText }) => {
     const data = call("Bash", { type: "shell", command: "npm test", output: "done", exitCode, durationMs: 1200 });
     const leading = timelineCard ? undefined : { width: 24, content: <>12</> };
     render(<ToolCallout data={data} tokens={tokens} leading={leading} timelineCard={timelineCard} />, false);
     const rendered = textOf(row());
     expect(rendered).toContain("1.2s");
-    if (mark) expect(rendered).toContain(mark);
-    else expect(rendered).not.toMatch(/[✓✗]/);
+    expect(rendered).not.toMatch(/[✓✗]/);
+    const xIcons = row().findAll((node) => typeof node.type === "string" && node.props.name === "X" && node.props.color === tokens.danger);
+    if (codeText) {
+      expect(xIcons).toHaveLength(1);
+      expect(rendered.endsWith(codeText)).toBe(true);
+    } else {
+      expect(xIcons).toHaveLength(0);
+    }
     expect(row().props.accessibilityLabel).toContain(`exit ${exitCode}`);
   });
 
@@ -395,7 +401,8 @@ describe("other detail callers", () => {
     });
     const leading = timelineCard ? undefined : { width: 24, content: <>12</> };
     render(<ToolCallout data={data} tokens={tokens} leading={leading} timelineCard={timelineCard} />, false);
-    expect(textOf(row())).toContain("✗");
+    expect(textOf(row())).not.toContain("✗");
+    expect(row().findAll((node) => typeof node.type === "string" && node.props.name === "X" && node.props.color === tokens.danger)).toHaveLength(1);
   });
 
   it.each([
@@ -508,7 +515,7 @@ describe("other detail callers", () => {
     act(() => renderer!.update(wrap(<TaskList data={{ ...todo, tasks: tasks.map((task) => ({ ...task, status: "completed" })) }} tokens={tokens} compact={compact} />)));
     expect(progress()).toHaveLength(0);
     expect(renderer!.root.findAll((node) => String(node.type) === "View" && node.props.name === "CircleCheck" && node.props.color === tokens.success)).toHaveLength(1);
-    expect(headerOrder()).toEqual(["Tasks", "spacer", "4/4", "All done", "CircleCheck"]);
+    expect(headerOrder()).toEqual(["Tasks", "spacer", "4/4", "CircleCheck"]);
   });
   it("opens the checklist row menu from a task title instead of the old press preview", () => {
     updateEnhancerPreferences({ timelineLevel: "detailed" });

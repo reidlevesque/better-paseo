@@ -121,6 +121,29 @@ describe.skipIf(!runnable)("work card, in the real web client", () => {
     expect(errors).toEqual([]);
   });
 
+  it("folds the failed command into the × N work card pill, shows '1 failed' on hover, and opens details pre-filtered to Failed", async () => {
+    expect(await page.getByText("exit 1").count()).toBe(0);
+    const pill = page.getByTestId("work-failed-pill").first();
+    expect((await pill.innerText()).trim()).toBe("1");
+    const pillBox = (await pill.boundingBox())!;
+    await page.mouse.move(pillBox.x + pillBox.width / 2, pillBox.y + pillBox.height / 2);
+    const failedTip = page.getByTestId("work-failed-tip");
+    await failedTip.waitFor({ timeout: 5_000 });
+    expect((await failedTip.innerText()).trim()).toBe("1 failed");
+    expect(await page.locator('[data-testid="work-kind-tip"]').count()).toBe(0);
+    await pill.click();
+    const sidebar = page.getByTestId("details-side");
+    await sidebar.waitFor({ timeout: 5_000 });
+    expect(await page.getByTestId("work-filter:failed").getAttribute("aria-selected")).toBe("true");
+    const visibleSteps = await page.getByTestId("work-step-cell").evaluateAll((cells) =>
+      cells.filter((cell) => getComputedStyle(cell).display !== "none").length);
+    expect(visibleSteps).toBe(1);
+    await pill.click();
+    await sidebar.waitFor({ state: "detached", timeout: 5_000 });
+    await page.mouse.move(5, 5);
+    expect(errors).toEqual([]);
+  });
+
   it("opens work details while the original host row is hidden but still mounted", async () => {
     const title = page.getByText(TITLE).first();
     const sidebar = page.getByTestId("details-side");

@@ -522,6 +522,71 @@ describe("turn work card", () => {
       expect(tipText()).toBeNull();
     });
 
+    it("surfaces a compact × N failed-calls pill with a 'N 次失败' hover tooltip that opens details pre-filtered to failures", () => {
+      caps.hover = true;
+      const store = createTurnFooterStore(() => ({ refetch: vi.fn(), subscribe: vi.fn() }));
+      const failedRead = { ...tool("f1", { type: "read", filePath: "missing.swift" }, "Read"), status: "failed", error: "not found" } as ToolCallTimelineItem;
+      const failedCmd = { ...tool("f2", { type: "shell", command: "python3 - << 'PY'", exitCode: 1 }, "Bash"), status: "failed", error: "Traceback" } as ToolCallTimelineItem;
+      const work = turn([failedRead, failedCmd]);
+      expect(work.failedCalls).toBe(2);
+      act(() => { renderer.update(<><Probe /><TurnWorkCard agentId="agent" at={10000} work={work} store={store} tokens={tokens} compact={false} /></>); });
+      settleForm("agent", 1000, true);
+      const pill = () => renderer.root.find((node) => (node.type as unknown) === "Pressable" && node.props.testID === "work-failed-pill");
+      expect(pill().props.accessibilityLabel).toBe("查看 2 次失败调用");
+      expect(pill().findByType("Icon" as unknown as React.ComponentType<{ name: string }>).props.name).toBe("X");
+      expect(texts()).toContain("2");
+      expect(texts()).not.toContain("2 次失败");
+
+      // Hovering the pill reveals its dedicated "2 次失败" tooltip while suppressing the row-wide kind tooltip.
+      const failedTip = () => renderer.root.findAll((node) => (node.type as unknown) === "View" && node.props.testID === "work-failed-tip")[0] ?? null;
+      act(() => { title().props.onHoverIn(); pill().props.onHoverIn(); });
+      expect(failedTip()).toBeNull();
+      act(() => { vi.advanceTimersByTime(400); });
+      expect(failedTip()).not.toBeNull();
+      expect(collect(failedTip()!)).toBe("2 次失败");
+      expect(tipText()).toBeNull();
+      act(() => { pill().props.onHoverOut(); title().props.onHoverOut(); });
+      expect(failedTip()).toBeNull();
+
+      // Pressing the pill opens the work details panel pre-filtered to `failed`.
+      act(() => { pill().props.onPress({ stopPropagation() {} }); });
+      expect(openId).toBe("agent:work:r:10000:done:steps");
+      const block = getBlock("agent", openId!)!;
+      expect(block.title).toBe("工作过程 · 7 步 · 9 次工具调用 · 读取了文件 · 编辑了文件 · 运行了命令 · 2 次失败");
+      let panel!: TestRenderer.ReactTestRenderer;
+      act(() => { panel = TestRenderer.create(<>{block.render()}</>); });
+      const failedChip = panel.root.findByProps({ testID: "work-filter:failed" });
+      expect(failedChip.props.accessibilityState).toEqual({ selected: true });
+      const shown = panel.root.findAll((node) => (node.type as unknown) === "View" &&
+        node.props.testID === "work-step-cell" && StyleSheet.flatten(node.props.style).display !== "none");
+      expect(shown.map((cell) => cell.findAll((node) => (node.type as unknown) === "ToolCallout")[0]!.props.data.callId)).toEqual(["f1", "f2"]);
+      act(() => panel.unmount());
+
+      // Pressing the pill again while already viewing failures on a side panel closes it.
+      act(() => { pill().props.onPress({ stopPropagation() {} }); });
+      expect(openId).toBeNull();
+    });
+
+    it("renders the title row and failed pill even when a turn had only failed calls and zero successful steps", () => {
+      const store = createTurnFooterStore(() => ({ refetch: vi.fn(), subscribe: vi.fn() }));
+      const entries = [
+        entry({ type: "user_message", text: "probe" }, 1),
+        entry({ ...tool("f1", { type: "read", filePath: "missing.swift" }, "Read"), status: "failed", error: "not found" } as ToolCallTimelineItem, 2),
+        entry({ ...tool("f2", { type: "shell", command: "python3 - << 'PY'", exitCode: 1 }, "Bash"), status: "failed", error: "Traceback" } as ToolCallTimelineItem, 3),
+        entry({ type: "assistant_message", text: "fixed" }, 4),
+      ];
+      const span = splitTurns(entries, { running: false, activeTurnId: null, fromStart: true })[0]!;
+      const onlyFailures = collectTurnWork(entries, span, "r:4000:fixed");
+      expect(onlyFailures.steps).toHaveLength(0);
+      expect(onlyFailures.failedCalls).toBe(2);
+      act(() => { renderer.update(<><Probe /><TurnWorkCard agentId="agent" at={4000} work={onlyFailures} store={store} tokens={tokens} compact={false} /></>); });
+      expect(texts()).toEqual(["工作过程", " · 2 次工具调用", "2"]);
+      const pill = renderer.root.find((node) => (node.type as unknown) === "Pressable" && node.props.testID === "work-failed-pill");
+      act(() => { pill.props.onPress({ stopPropagation() {} }); });
+      expect(openId).toBe("agent:work:r:4000:fixed:steps");
+      expect(getBlock("agent", openId!)?.title).toBe("工作过程 · 2 次工具调用 · 2 次失败");
+    });
+
     it("closes when the title opens the details panel", () => {
       caps.hover = true;
       hoverTitle();
@@ -1027,14 +1092,14 @@ describe("work details filter", () => {
   const edge = (panel: TestRenderer.ReactTestRenderer) => StyleSheet.flatten(panel.root.findAll((node) =>
     (node.type as unknown) === "View" && node.props.testID === "work-filter-edge")[0]!.props.style);
 
-  it("keeps the groups on one line that scrolls sideways, 6 points inside a 0.5 pt rule", () => {
+  it("keeps the groups on one line that scrolls sideways, 4 points vertically and 6 horizontally inside a 0.5 pt rule", () => {
     const panel = openPanel();
     const bar = panel.root.findAll((node) => (node.type as unknown) === "ScrollView" && node.props.testID === "work-filter")[0]!;
     expect(bar).toBeDefined();
     expect(bar.props.horizontal).toBe(true);
     expect(StyleSheet.flatten(bar.props.style)).toMatchObject({ flexGrow: 0, flexShrink: 0 });
     const row = StyleSheet.flatten(bar.props.contentContainerStyle);
-    expect(row).toMatchObject({ flexDirection: "row", padding: 6, gap: 4 });
+    expect(row).toMatchObject({ flexDirection: "row", paddingVertical: 4, paddingHorizontal: 6, gap: 4 });
     expect(row.flexWrap).toBeUndefined();
     // Ruled off from the steps below; no edge while nothing lies under the bar.
     expect(edge(panel)).toMatchObject({ borderBottomWidth: 0.5, borderBottomColor: tokens.v2.borderSubtle, zIndex: 1 });
