@@ -8,8 +8,6 @@ import { timelineEntry as entry, timelinePage as page, type TimelineEntry, type 
 
 const runtime = vi.hoisted(() => ({
   agent: { status: "idle", cwd: "/workspace", provider: "codex", model: "sol", thinkingOptionId: "medium", workspaceId: "ws-1" },
-  /** The workspace snapshot carries Paseo 0.17.5's `parentWorkspace`. */
-  hostFooter: false,
   listeners: new Set<() => void>(),
   api: {} as unknown,
   copyText: vi.fn(async (_text: string) => {}),
@@ -25,13 +23,12 @@ vi.mock("@getpaseo/plugin/client", () => ({
     (listener) => { runtime.listeners.add(listener); return () => { runtime.listeners.delete(listener); }; },
     () => selector(runtime.agent),
   ),
+  useWorkspace: () => null,
   usePaseo: () => runtime.api,
   useRpc: (rpc: unknown) => rpc === translateTimelineItemRpc ? runtime.translate
     : rpc === providerFamilyRpc ? runtime.family
     : rpc === turnUsageRpc ? runtime.turnUsage
     : () => Promise.resolve(null),
-  useWorkspace: (id: string, selector: (workspace: object) => unknown) =>
-    runtime.hostFooter && id ? selector({ id, parentWorkspace: null }) : null,
   useSettings: () => ({ data: undefined, status: "loading" }),
 }));
 vi.mock("@getpaseo/plugin/client/ui", async () => {
@@ -49,8 +46,8 @@ vi.mock("../../client/components/selection-actions", () => ({ useSelectionAction
 vi.mock("../../client/components/tool-callouts", () => ({ ToolCallout: () => null }));
 vi.mock("../../client/components/markdown/markdown-view", async () => {
   const rn = await import("./helpers/rn-mock");
-  return { MarkdownView: ({ text, codexDirectives, tone, streaming }: { text: string; codexDirectives?: boolean; tone?: string; streaming?: boolean }) =>
-    React.createElement(rn.Text, { testID: "reply-markdown", codexDirectives, tone, streaming }, text) };
+  return { MarkdownView: ({ text, codexDirectives, assistantReply, tone, streaming }: { text: string; codexDirectives?: boolean; assistantReply?: boolean; tone?: string; streaming?: boolean }) =>
+    React.createElement(rn.Text, { testID: "reply-markdown", codexDirectives, assistantReply, tone, streaming }, text) };
 });
 
 import { LiveAssistantRenderer, LiveToolCallRenderer, type LiveAssistantPayload, type LiveToolCallPayload } from "../../client/live-renderers";
@@ -63,7 +60,6 @@ import { DEFAULT_TIMELINE_TRANSLATION_SETTINGS, publishTranslationSettings, rese
 import { formatFooterStamp, formatFullStamp } from "../../client/ui/time";
 import { resetTimelineTailsForTests } from "../../client/timeline-tail";
 import { resetEnhancerPreferences, updateEnhancerPreferences } from "../../client/preferences";
-import { resetHostTurnFooterForTests } from "../../client/state/host-turn-footer";
 import { StyleSheet } from "./helpers/rn-mock";
 import { registerTimelineEntry } from "../../client/timeline-order";
 
@@ -82,7 +78,6 @@ beforeEach(() => {
   runtime.agent.model = "sol"; runtime.agent.thinkingOptionId = "medium";
   runtime.turnUsage.mockResolvedValue({ turns: [], sessionModels: undefined });
   resetTimelineTailsForTests();
-  runtime.hostFooter = false; resetHostTurnFooterForTests();
 });
 afterEach(() => {
   resetTranslationSettingsStoreForTests();
@@ -102,7 +97,10 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
         data: { text: '::browser-complete{title="Done"}', phase: "complete", ...(split ? { blockIndex: 0 } : {}) } },
     } satisfies PluginTimelineItemProps<LiveAssistantPayload>)); });
     try {
-      expect(renderer.root.findByProps({ testID: "reply-markdown" }).props.codexDirectives).toBe(["codex", "my-codex", "gemini", "grok"].includes(provider));
+      expect(renderer.root.findByProps({ testID: "reply-markdown" }).props).toMatchObject({
+        codexDirectives: ["codex", "my-codex", "gemini", "grok"].includes(provider),
+        assistantReply: true,
+      });
     } finally { await act(async () => renderer.unmount()); }
   });
   // b3128cb2 dropped `streaming` from the reply's MarkdownView. The view then
@@ -125,7 +123,8 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
       expect(renderer.root.findByProps({ testID: "reply-markdown" }).props.streaming).toBe(streaming);
     } finally { await act(async () => renderer.unmount()); }
   });
-  it("shows the turn end time while matching the reply by its original timestamp", async () => {
+  it.each(["codex", "antigravity"])("keeps the original Codex details and end time when the current provider is %s", async (provider) => {
+    runtime.agent.provider = provider;
     const startedAt = new Date(2026, 9, 16, 9, 1, 0).getTime();
     const replyAt = startedAt + 10000;
     const endedAt = startedAt + 82000;
@@ -140,7 +139,7 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
     });
     const release = Object.assign(vi.fn(), { ready: Promise.resolve(), subscriptionId: "s", release: async () => {} });
     runtime.api = { agents: { ref: () => ({ timeline: { refetch, subscribe: () => release } }) },
-      providers: { listModels: async () => catalog } };
+      providers: { listModels: async (name: string) => name === "codex" ? catalog : { ...catalog, provider: name, models: [] } } };
     let renderer!: ReturnType<typeof TestRenderer.create>;
     await act(async () => { renderer = TestRenderer.create(React.createElement(LiveAssistantRenderer, {
       agentId: "end-time", theme, host: { id: "local", label: "Local" }, layout: { platform, compact: platform !== "web" },
@@ -152,11 +151,10 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
       expect(footer.props.at.getTime()).toBe(endedAt);
       expect(footer.props.startedAt).toBe(startedAt);
       expect(footer.props.durationMs).toBe(82000);
-      // Since f0540bd the clock item's hint names the turn's start time; its
-      // visible stamp is still the turn end time.
+      // Paseo displays the end time, so the plugin shows the start time.
       const clock = footer.findByProps({ accessibilityLabel: `Start time ${formatFullStamp(new Date(startedAt))}` });
       expect(clock.findAllByType("Text" as never).map((node) => node.props.children))
-        .toEqual([formatFooterStamp(new Date(endedAt))]);
+        .toEqual([formatFooterStamp(new Date(startedAt))]);
       expect(footer.props.modelName).toBe("GPT-6.1-Sol");
       // A tap on the model opens the turn's details; their model row copies the configured name.
       act(() => { footer.findAll((node) => node.type === ("Pressable" as never) && node.props.accessibilityLabel === "Turn details")[0]!.props.onPress({}); });
@@ -190,8 +188,7 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
     } finally { act(() => renderer.unmount()); resetEnhancerPreferences(); }
   });
 
-  it.each([false, true])("hands Copy and the time to a 0.17.5 host footer and sits last above it (host footer=%s)", async (hostFooter) => {
-    runtime.hostFooter = hostFooter;
+  it("hands Copy and the time to the host and sits last above its footer", async () => {
     const refetch = vi.fn<PaseoAgentTimelineHandle["refetch"]>(async () => page([
       entry({ type: "user_message", text: "prompt" }, 1, 1000, "one"),
       entry({ type: "assistant_message", text: "answer" }, 2, 61000, "one"),
@@ -201,25 +198,25 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
       providers: { listModels: async () => catalog } };
     let renderer!: ReturnType<typeof TestRenderer.create>;
     await act(async () => { renderer = TestRenderer.create(React.createElement(LiveAssistantRenderer, {
-      agentId: `host-footer-${hostFooter}`, theme, host: { id: "local", label: "Local" }, layout: { platform, compact: platform !== "web" },
+      agentId: "host-footer", theme, host: { id: "local", label: "Local" }, layout: { platform, compact: platform !== "web" },
       timestamp: new Date(61000), item: { type: "plugin", kind: "omp-assistant", version: 1, data: { text: "answer", phase: "complete" } },
     } satisfies PluginTimelineItemProps<LiveAssistantPayload>)); });
     try {
       const footer = renderer.root.findByType(AssistantFooter);
       // The newest reply: the host's footer hangs under the list, 20pt below.
-      expect(footer.props.hostFooter).toEqual(hostFooter ? { spaceAbove: 20 } : null);
-      expect(footer.findAllByProps({ accessibilityLabel: "Copy reply" }).length > 0).toBe(!hostFooter);
+      expect(footer.props.hostFooter).toEqual({ spaceAbove: 20 });
+      expect(footer.findAllByProps({ accessibilityLabel: "Copy reply" })).toHaveLength(0);
       // Leading the row, Translate's glyph moves 5pt left to sit over the host's Copy glyph.
       const translate = footer.findAll((node) => node.props.testID === "footer-translate")[0]!;
       let offset = 0;
       for (let node: TestRenderer.ReactTestInstance | null = translate; node && node !== footer; node = node.parent) {
         if (node.type === ("View" as never)) offset += Number(StyleSheet.flatten(node.props.style)?.marginLeft ?? 0);
       }
-      expect(offset).toBe(hostFooter ? -5 : 0);
+      expect(offset).toBe(-5);
       // Drawn last in the item, so taking back the host's room pulls up only the host row.
       const root = renderer.root.findAll((node) => node.type === ("View" as never) && node.findAllByType(AssistantFooter).length > 0)[0]!;
       const last = root.children.filter((child) => typeof child !== "string").at(-1) as TestRenderer.ReactTestInstance;
-      expect(last.findAllByType(AssistantFooter).length > 0 || last.type === AssistantFooter).toBe(hostFooter);
+      expect(last.findAllByType(AssistantFooter).length > 0 || last.type === AssistantFooter).toBe(true);
     } finally { act(() => renderer.unmount()); }
   });
 
@@ -233,7 +230,6 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
       error: null, detail: { type: "shell", command: "true", exitCode: 0 } } as TimelineEntry["item"], 3, 62000, "one")], below: true },
     { case: "reasoning the standard level hides", after: [entry({ type: "reasoning", text: "after the reply" }, 3, 62000, "one")], below: true },
   ])("pulls the host footer up only when the reply ends its turn: $case", async ({ after, below }) => {
-    runtime.hostFooter = true;
     const refetch = vi.fn<PaseoAgentTimelineHandle["refetch"]>(async () => page([
       entry({ type: "user_message", text: "prompt" }, 1, 1000, "one"),
       entry({ type: "assistant_message", text: "answer" }, 2, 61000, "one"),
@@ -258,7 +254,6 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
   });
 
   it("pulls the host footer up only by what the reply has not taken back for a row below", async () => {
-    runtime.hostFooter = true;
     // The next turn opens with a call (a background job's run): the host's footer sits between it and the reply.
     const refetch = vi.fn<PaseoAgentTimelineHandle["refetch"]>(async () => page([
       entry({ type: "user_message", text: "prompt" }, 1, 1000, "one"),
@@ -320,7 +315,8 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
       expect(refetch).toHaveBeenCalledTimes(1);
       expect(refetch).toHaveBeenCalledWith({ direction: "tail", projection: "projected", limit: 50 });
       expect(renderer.root.findByType(AssistantFooter).props).toMatchObject({
-        text: "answer", startedAt: 1000, durationMs: 2000,
+        // The incoming message starts its own visual turn, despite sharing the runtime ID.
+        text: "answer", startedAt: 1000, durationMs: 1000,
       });
       expect(subscribe).toHaveBeenCalledTimes(1);
       await act(async () => { renderer.update(React.createElement(React.Fragment, null, reply, senderless));
@@ -352,7 +348,7 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
     }
   });
 
-  it("copies and translates the full reply from one footer after a long reply splits into rows", async () => {
+  it("translates the full reply from one footer after a long reply splits into rows", async () => {
     publishTranslationSettings({ ...DEFAULT_TIMELINE_TRANSLATION_SETTINGS, enabled: true, mode: "openai", endpoint: "https://api.example.test/v1", endpointModel: "sol" }, "footer");
     const text = Array.from({ length: 60 }, (_, index) => `## Part ${index}\n\n${"Paragraph. ".repeat(40)}\n\n`).join("");
     const refetch = vi.fn<PaseoAgentTimelineHandle["refetch"]>(async () => page([
@@ -375,8 +371,7 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
       expect(footers).toHaveLength(1);
       expect(footers[0]!.props).toMatchObject({ text, durationMs: 1000 });
       expect(refetch).toHaveBeenCalledTimes(1);
-      await act(async () => footers[0]!.findByProps({ accessibilityLabel: "Copy reply" }).props.onPress());
-      expect(runtime.copyText).toHaveBeenCalledExactlyOnceWith(text);
+      expect(footers[0]!.findAllByProps({ accessibilityLabel: "Copy reply" })).toHaveLength(0);
       const translate = renderer.root.findAll((node) => String(node.type) === "Pressable" && node.props.testID === "footer-translate");
       expect(translate).toHaveLength(1);
       // Like every other footer item, Translate names itself on hover.
@@ -485,8 +480,7 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
       await act(async () => { status("idle"); renderer.update(render(row("third final", 7000))); });
       expect(footers().map((footer) => footer.props.text)).toEqual(["first final", "second final", "third final"]);
       expect(refetch).toHaveBeenCalledTimes(3);
-      await act(async () => { footers()[0]!.findByProps({ accessibilityLabel: "Copy reply" }).props.onPress(); });
-      expect(runtime.copyText).toHaveBeenCalledExactlyOnceWith("first final");
+      expect(footers()[0]!.findAllByProps({ accessibilityLabel: "Copy reply" })).toHaveLength(0);
     } finally {
       await act(async () => renderer.unmount());
     }
@@ -566,12 +560,19 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
         row("[System Error] API Error: Request blocked before it reached Anthropic's API (HTTP 403) · supported regions: https://anthropic.com/supported-countries", 1000),
         row("API Error: 529 Overloaded", 2000),
         row("Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h.", 2500),
+        row("\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h40m29s.\n", 2600),
+        row("\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h40m17s.\n", 2700),
+        row("\n⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h24m2s.\n", 2750),
+        row("\n⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h21m32s.\n", 2770),
+        row("⚠ Review the changes before merging.", 2800),
         row("Normal reply mentioning [System Error] in the middle.", 3000),
       ));
     });
     try {
       const nodes = renderer.root.findAll((node) => typeof node.type === "string" && node.props.testID === "reply-markdown");
-      expect(nodes.map((node) => node.props.tone)).toEqual(["warning", "warning", "warning", "default"]);
+      expect(nodes.map((node) => node.props.tone)).toEqual([
+        "warning", "warning", "warning", "warning", "warning", "warning", "warning", "default", "default",
+      ]);
     } finally {
       act(() => renderer.unmount());
     }

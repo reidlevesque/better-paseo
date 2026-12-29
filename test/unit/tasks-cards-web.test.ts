@@ -24,6 +24,7 @@ const folder = vi.hoisted(() => ({
 }));
 vi.mock("@getpaseo/plugin/client", async (original) => ({
   ...await original<object>(),
+  ...await import("./helpers/sample-layout"),
   useRpc: () => folder.reveal,
 }));
 vi.mock("../../client/ui/use-input-capabilities", async (original) => ({
@@ -90,7 +91,7 @@ import { previewSampleCards as sampleCards } from "../../client/tasks/sample-car
 import type { PermissionButton } from "../../client/tasks/actions";
 import { permissionButtons } from "../../client/tasks/actions";
 import { formatFooterStamp } from "../../client/ui/time";
-import type { TaskCard } from "../../client/tasks/model";
+import { taskKey, type TaskCard } from "../../client/tasks/model";
 import { DetailActionBar, TaskCardView, TaskDetailCards, taskTokens, type TaskCardViewProps } from "../../client/tasks/cards";
 import { SidebarOverview } from "../../client/tasks/board/sidebar-overview";
 import { BOARD_STRINGS } from "../../client/tasks/board/strings";
@@ -615,11 +616,11 @@ describe("TaskCardView on web", () => {
     const onCancelStop = vi.fn();
     const base = sampleCards(NOW).find((candidate) => candidate.id === "sample-child-1")!;
     const card = { ...base, host: { id: "studio", label: "Studio", local: false, online: true } };
-    // Stop is kept by bare id: a confirmation armed on the board's own task shows as this card's phase.
-    const renderer = await render(React.createElement(TaskCardView, { ...props(card.id, { onStop: vi.fn(), onCancelStop, stopPhase: "confirming" }), card }));
+    const renderer = await render(React.createElement(TaskCardView, { ...props(card.id, { onRemoteStop: vi.fn(), onCancelStop, stopPhase: "confirming" }), card }));
     await act(async () => hovers.get(`task-card-${card.id}`)!.enter());
     await act(async () => hovers.get(`task-card-${card.id}`)!.leave());
-    expect(onCancelStop).not.toHaveBeenCalled();
+    expect(onCancelStop).toHaveBeenCalledExactlyOnceWith(taskKey(card));
+    expect(onCancelStop).not.toHaveBeenCalledWith(card.id);
     await act(async () => renderer.unmount());
   });
 
@@ -753,6 +754,10 @@ describe("TaskCardView on web", () => {
     expect(controls.findAll((node) => typeof node.type === "string" && node.props.accessibilityRole === "button").map((node) => node.props.accessibilityLabel)).toEqual(["停止", "打开"]);
     const divider = request.find((node) => typeof node.type === "string" && node.props.testID === "task-card-question-divider");
     expect(texts(divider)).toEqual(["待授权", "·", "4m"]);
+    // A long path otherwise forces the summary's automatic minimum to fill the row.
+    const summary = request.find((node) => typeof node.type === "string" && node.props.numberOfLines === 2);
+    expect(Object.assign({}, ...[summary.props.style].flat(Infinity))).toMatchObject({ minWidth: 0 });
+    expect(texts(request)).toContain("还有 1 条");
     const answers = request.find((node) => typeof node.type === "string" && node.props.testID === "task-card-answer-actions");
     expect(answers.findAll((node) => typeof node.type === "string" && node.props.accessibilityRole === "button").map((node) => node.props.accessibilityLabel)).toEqual(["允许", "拒绝"]);
     await act(async () => hovers.get(`task-card-${card.id}`)!.enter());
@@ -1744,6 +1749,7 @@ describe("card action leaf migration", () => {
       }));
       if (!compact) await act(async () => hovers.get("task-card-sample-running")!.enter());
       const open = host(renderer.root, "task-card-open-tab");
+      expect(flat(open).boxShadow).toContain(taskTokens(THEME).borderStrong);
       const stop = renderer.root.find((node) => typeof node.type === "string" && node.props.accessibilityLabel === "停止");
       expect(flat(open)).toMatchObject(compact
         ? { minHeight: 32, minWidth: 32, borderRadius: 7 }

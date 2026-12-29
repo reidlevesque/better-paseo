@@ -1,11 +1,11 @@
 import { SidebarFileBleed } from "../../details/file-preview";
-import { SHEET_CORNER, SHEET_HANDLE, SHEET_SURFACE_INSET, TABLET_SHEET, panelShadow } from "../../ui/tokens/sheet";
+import { FLOATING_SCRIM, SHEET_CORNER, SHEET_HANDLE, SHEET_SURFACE_INSET, TABLET_SHEET, panelShadow } from "../../ui/tokens/sheet";
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { Animated, PanResponder, Platform, Pressable, View, type GestureResponderEvent } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useReducedMotion } from "../../ui/use-reduced-motion";
 import { MOTION, boardPalette } from "./board-style";
-import { sheetHeight, sheetRelease, type SheetDetent } from "./sidebar-model";
+import { sheetRelease, type SheetDetent } from "./sidebar-model";
 import { createSheetMotion, SheetFrameContext, SheetMotionContext, type SheetFrame } from "../sheet-motion";
 import { taskTokens } from "../cards/tokens";
 
@@ -15,8 +15,7 @@ const HANDLE = SHEET_HANDLE.strip;
 /**
  * The details of a board too narrow to float them beside its lanes
  * (`https://github.com/RoundRedDot/better-paseo/blob/f2ab453297c4ccb88a08e2129af0cb3528c4e628/docs/prototypes/task-board-pad.md`): a sheet over the lanes' lower part,
- * non-modal even when dimmed, so the lanes above it still scroll and take
- * a click. Half height leaves the lanes' top in view; full leaves a strip.
+ * with a dismissible scrim. Only the full sheet covers the toolbar.
  * Only the handle drags it (the content scrolls); a tap on the handle
  * switches the two heights, a drag down from half closes it.
  *
@@ -47,10 +46,9 @@ const native = () => Platform.OS !== "web";
 const SLIDE_IN_MS = 240;
 
 export const BoardSheet = forwardRef<BoardSheetHandle, {
-  /** The lanes' area the sheet rises in. */
-  area: number;
+  fullHeight: number;
   bottomInset: number;
-  fit: number;
+  halfHeight: number;
   open: boolean;
   detent: SheetDetent;
   onDetent(detent: SheetDetent): void;
@@ -58,7 +56,7 @@ export const BoardSheet = forwardRef<BoardSheetHandle, {
   onShown?(shown: boolean): void;
   onClose(): void;
   theme: PluginTheme;
-  labels: { grow: string; shrink: string };
+  labels: { grow: string; shrink: string; close: string };
   children: React.ReactNode;
 }>(function BoardSheet(props, ref) {
   const reduced = useReducedMotion();
@@ -68,8 +66,8 @@ export const BoardSheet = forwardRef<BoardSheetHandle, {
   const reducedNow = useRef(reduced);
   reducedNow.current = reduced;
   // The height the sheet is laid out at, and how much of it a detent leaves below the board.
-  const full = sheetHeight(props.area, "full");
-  const target = full - sheetHeight(props.area, props.detent, props.fit);
+  const full = props.fullHeight;
+  const target = props.detent === "full" ? 0 : full - props.halfHeight;
   // How far down the sheet stands from its full height: a switch or a drag moves only this, on the native driver.
   const shift = useRef(new Animated.Value(target)).current;
   const foot = useRef(Animated.multiply(shift, -1)).current;
@@ -94,7 +92,7 @@ export const BoardSheet = forwardRef<BoardSheetHandle, {
   // The shift the value rests at or is moving to; during a drag, where the finger put it.
   const aimed = useRef(target);
   // The area and detent the sheet was last laid out for: a board that catches up with a switch already there moves nothing.
-  const laid = useRef({ area: props.area, target });
+  const laid = useRef({ full, target });
   // Whether the sheet is moving: the details hold their measured sizes until it stands still (`sheet-motion.ts`).
   const moving = useRef(createSheetMotion()).current;
   // A switch on its way, before the board hears of it: waiting for the frames after a grown scroller, then running.
@@ -154,7 +152,7 @@ export const BoardSheet = forwardRef<BoardSheetHandle, {
     },
     /** The height the sheet shows now, a switch on its way stopped where it is (a native value reports it a frame later). */
     shown(done: (height: number) => void) {
-      const layout = sheetHeight(latest.current.area, "full");
+      const layout = latest.current.fullHeight;
       shift.stopAnimation((value) => done(Math.max(0, layout - value)));
     },
   }).current;
@@ -168,7 +166,7 @@ export const BoardSheet = forwardRef<BoardSheetHandle, {
     // sheet's views exist, so no frame shows it in place.
     shift.setValue(target);
     aimed.current = target;
-    laid.current = { area: props.area, target };
+    laid.current = { full, target };
     setHidden(target);
     slide.setValue(reduced ? 0 : full - target);
     phase.current = "entering";
@@ -198,11 +196,11 @@ export const BoardSheet = forwardRef<BoardSheetHandle, {
     const back = phase.current === "leaving" || phase.current === "out";
     if (back || (phase.current === "entering" && !slideRun.current && slideWait.current === null)) {
       phase.current = "entering";
-      if (aimed.current !== target || laid.current.area !== props.area) {
+      if (back || aimed.current !== target || laid.current.full !== full) {
         shift.stopAnimation();
         shift.setValue(target);
         aimed.current = target;
-        laid.current = { area: props.area, target };
+        laid.current = { full, target };
         setHidden(target);
       }
       const done = () => {
@@ -214,14 +212,14 @@ export const BoardSheet = forwardRef<BoardSheetHandle, {
       else motionNow.slideInAfterMount(done);
       return;
     }
-    if (laid.current.area === props.area && laid.current.target === target) return;
-    laid.current = { area: props.area, target };
+    if (laid.current.full === full && laid.current.target === target) return;
+    laid.current = { full, target };
     if (heading.current || dragged.current || aimed.current === target) return;
     // The area changed while the sheet was up (a rotation): it stands at its new height at once.
     shift.setValue(target);
     aimed.current = target;
     setHidden(target);
-  }, [shift, slide, motionNow, setHidden, target, full, reduced, props.open, props.area, present]);
+  }, [shift, slide, motionNow, setHidden, target, full, reduced, props.open, present]);
   // The board hears the sheet went once it is gone, whether it slid out or the board stopped drawing it.
   const wasPresent = useRef(present);
   useEffect(() => {
@@ -249,7 +247,7 @@ export const BoardSheet = forwardRef<BoardSheetHandle, {
     const settle = (next: SheetDetent, duration: number) => {
       drop();
       const now = latest.current;
-      const to = sheetHeight(now.area, "full") - sheetHeight(now.area, next, now.fit);
+      const to = next === "full" ? 0 : now.fullHeight - now.halfHeight;
       aimed.current = to;
       const tell = () => {
         if (latest.current.detent !== next) latest.current.onDetent(next);
@@ -274,7 +272,7 @@ export const BoardSheet = forwardRef<BoardSheetHandle, {
           heading.current = null;
           if (finished) {
             const current = latest.current;
-            const rest = sheetHeight(current.area, "full") - sheetHeight(current.area, next, current.fit);
+            const rest = next === "full" ? 0 : current.fullHeight - current.halfHeight;
             if (rest !== to) shift.setValue(rest);
             aimed.current = rest;
             setHidden(rest);
@@ -331,8 +329,8 @@ export const BoardSheet = forwardRef<BoardSheetHandle, {
         setHidden(0);
       },
       onPanResponderMove: (event) => {
-        const area = latest.current.area;
-        const most = Math.max(0, sheetHeight(area, "full") - HANDLE);
+        const fullHeight = latest.current.fullHeight;
+        const most = Math.max(0, fullHeight - HANDLE);
         aimed.current = Math.max(0, Math.min(most, start + travel(event)));
         shift.setValue(aimed.current);
       },
@@ -347,7 +345,7 @@ export const BoardSheet = forwardRef<BoardSheetHandle, {
           moving.set(false);
           // Slides out from where the finger left it; the board closes it once it is out.
           phase.current = "leaving";
-          motionNow.slideTo(Math.max(0, sheetHeight(now.area, "full") - aimed.current), 200, () => {
+          motionNow.slideTo(Math.max(0, now.fullHeight - aimed.current), 200, () => {
             phase.current = "out";
             latest.current.onClose();
           });
@@ -380,9 +378,7 @@ export const BoardSheet = forwardRef<BoardSheetHandle, {
   const panel = (
     <Animated.View
       testID="board-sheet"
-      // Laid out at its full height (`shift` moves it down), this view spans
-      // nearly the whole board: only what it draws takes a touch, so the lanes
-      // above a half sheet still scroll and take a tap.
+      // Exposed space above the translated body belongs to the scrim.
       pointerEvents={props.open ? "box-none" : "none"}
       style={{ position: "absolute", left: 0, right: 0, bottom: 0, zIndex: 20, transform: [{ translateY: slide }] }}
     >
@@ -436,24 +432,45 @@ export const BoardSheet = forwardRef<BoardSheetHandle, {
       </Animated.View>
     </Animated.View>
   );
-  if (!tokens) return panel;
+  const scrim = (
+    <Animated.View
+      testID="board-sheet-scrim"
+      style={{
+        position: "absolute",
+        top: 0,
+        bottom: 0,
+        left: 0,
+        right: 0,
+        zIndex: 18,
+        backgroundColor: FLOATING_SCRIM,
+        opacity: Animated.add(shift, slide).interpolate({
+          inputRange: [0, Math.max(1, full * 0.5), Math.max(2, full)],
+          outputRange: [1, 1, 0],
+          extrapolate: "clamp",
+        }),
+      }}
+    >
+      <Pressable
+        testID="board-sheet-outside"
+        accessibilityRole="button"
+        accessibilityLabel={props.labels.close}
+        onPress={props.onClose}
+        disabled={!props.open}
+        style={{ flex: 1 }}
+      />
+    </Animated.View>
+  );
+  if (!tokens) {
+    return (
+      <>
+        {scrim}
+        {panel}
+      </>
+    );
+  }
   return (
     <>
-      {Platform.OS === "android" ? (
-        <Animated.View
-          testID="board-sheet-scrim"
-          pointerEvents="none"
-          style={{
-            position: "absolute", top: 0, bottom: 0, left: 0, right: 0, zIndex: 18,
-            backgroundColor: "black",
-            opacity: Animated.add(shift, slide).interpolate({
-              inputRange: [0, Math.max(1, full * 0.5), Math.max(2, full)],
-              outputRange: [0.2, 0.2, 0],
-              extrapolate: "clamp",
-            }),
-          }}
-        />
-      ) : null}
+      {scrim}
       {/* Match the exposed height with the same native values that slide the body under the clip. */}
       <Animated.View
         testID="board-sheet-shadow"

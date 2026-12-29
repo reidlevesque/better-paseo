@@ -6,12 +6,37 @@
  * of a streaming reply, or the same snippet in another message, is never
  * lexed twice. Pure module: no React.
  */
-import { Lexer, type MarkedOptions, type Token, type TokenizerThis } from "../../vendor/marked";
+import { Lexer, type Links, type MarkedOptions, type Token, type TokenizerThis } from "../../vendor/marked";
 import { perfCount, perfOn } from "../../debug/perf";
 import { insightStart, insightTokenizer } from "./insight";
 import { detailsStart, detailsTokenizer } from "./details";
-import { codexBlockStart, codexBlockTokenizer, codexInlineStart, codexInlineTokenizer } from "./codex";
+import {
+  browserCompleteBlockStart,
+  browserCompleteBlockTokenizer,
+  browserCompleteInlineStart,
+  browserCompleteInlineTokenizer,
+  codexBlockStart,
+  codexBlockTokenizer,
+  codexInlineStart,
+  codexInlineTokenizer,
+} from "./codex";
 import { mentionBlockTokenizer, mentionInlineStart, mentionInlineTokenizer } from "./mention";
+
+/**
+ * Which structured directives a Markdown source may carry. `codex` is the
+ * full Codex set, `browser` only the cross-provider `::browser-complete`
+ * marker, and `none` leaves every directive literal.
+ */
+export type DirectiveMode = "codex" | "browser" | "none";
+
+export function directiveMode(codex: boolean, browser = false): DirectiveMode {
+  return codex ? "codex" : browser ? "browser" : "none";
+}
+
+export function directiveModeOf(mode: boolean | DirectiveMode | undefined = true): DirectiveMode {
+  if (mode === "codex" || mode === "browser" || mode === "none") return mode;
+  return mode ? "codex" : "none";
+}
 
 /**
  * `$$ … $$` on its own lines: TeX shown as source (plan D6, no KaTeX). An
@@ -114,6 +139,17 @@ export const LEXER_OPTIONS: MarkedOptions = {
   },
 };
 
+const BROWSER_OPTIONS: MarkedOptions = {
+  ...LEXER_OPTIONS,
+  extensions: {
+    renderers: {}, childTokens: {},
+    block: [mathTokenizer as never, insightTokenizer, detailsTokenizer as never, browserCompleteBlockTokenizer as never, mentionBlockTokenizer as never],
+    inline: [bareUrlTokenizer as never, singleTildeTokenizer as never, htmlBreakTokenizer as never, browserCompleteInlineTokenizer as never, mentionInlineTokenizer as never],
+    startBlock: [mathStart, insightStart, detailsStart, browserCompleteBlockStart],
+    startInline: [browserCompleteInlineStart, mentionInlineStart],
+  },
+};
+
 const LITERAL_OPTIONS: MarkedOptions = {
   ...LEXER_OPTIONS,
   extensions: {
@@ -124,9 +160,52 @@ const LITERAL_OPTIONS: MarkedOptions = {
     startInline: [mentionInlineStart],
   },
 };
+
+function lexerOptions(mode: DirectiveMode): MarkedOptions {
+  return mode === "codex" ? LEXER_OPTIONS : mode === "browser" ? BROWSER_OPTIONS : LITERAL_OPTIONS;
+}
+
 /** Block-level tokens only: what the splitter needs, without inline work. */
-export function lexBlockTokens(markdown: string, codex = true): Token[] {
-  return new Lexer(codex ? LEXER_OPTIONS : LITERAL_OPTIONS).blockTokens(markdown);
+export function lexBlockTokens(markdown: string, codex: boolean | DirectiveMode = true): Token[] {
+  return lexMessage(markdown, codex).tokens;
+}
+
+/** `lexBlockTokens`, with the link definitions (`[label]: address`) found at any depth. */
+export function lexMessage(markdown: string, codex: boolean | DirectiveMode = true): { tokens: Token[]; links: Links } {
+  const lexer = new Lexer(lexerOptions(directiveModeOf(codex)));
+  const tokens = lexer.blockTokens(markdown);
+  return { tokens, links: lexer.tokens.links };
+}
+
+// Each `[` is read up to the next bracket only, so a run of them stays linear.
+const BRACKETED_LABEL = /\[((?:\\[\s\S]|[^\\[\]])+)\]/g;
+
+/**
+ * The definitions one block's `[label]` references need from the rest of the
+ * message, serialised so a block can be cached and memoised on them by value.
+ * Empty for a block that uses none, whatever the message defines elsewhere.
+ */
+export function blockReferences(raw: string, links: Links): string {
+  let any = false;
+  for (const _ in links) { any = true; break; }
+  if (!any || !raw.includes("[")) return "";
+  const used: Links = Object.create(null);
+  let found = false;
+  for (const match of raw.matchAll(BRACKETED_LABEL)) {
+    // The same folding marked gives a definition's label.
+    const label = match[1]!.replace(/\s+/g, " ").trim().toLowerCase().toUpperCase().toLowerCase();
+    const link = links[label];
+    if (!link) continue;
+    used[label] = link;
+    found = true;
+  }
+  return found ? JSON.stringify(used) : "";
+}
+
+function lexWhole(raw: string, options: MarkedOptions, references: string): Token[] {
+  const lexer = new Lexer(options);
+  if (references !== "") Object.assign(lexer.tokens.links, JSON.parse(references));
+  return lexer.lex(raw);
 }
 
 const LRU_LIMIT = 500;
@@ -146,10 +225,12 @@ const tails = new Map<string, Token[]>();
  * The full token tree (block and inline) of one block's source. Callers must
  * treat the result as read-only: it is shared by every block with this
  * source. `open` marks the tail of a reply that is still streaming.
+ * `references` are the definitions it needs from other blocks (`blockReferences`).
  */
-export function lexBlock(raw: string, open = false, codex = true): Token[] {
-  const key = (codex ? "1" : "0") + raw;
-  const options = codex ? LEXER_OPTIONS : LITERAL_OPTIONS;
+export function lexBlock(raw: string, open = false, codex: boolean | DirectiveMode = true, references = ""): Token[] {
+  const mode = directiveModeOf(codex);
+  const key = `${mode === "codex" ? "1" : mode === "browser" ? "b" : "0"}${references}\0${raw}`;
+  const options = lexerOptions(mode);
   const hit = lru.get(key);
   if (hit !== undefined) {
     // Re-inserting moves the key to the young end of the insertion order.
@@ -161,7 +242,7 @@ export function lexBlock(raw: string, open = false, codex = true): Token[] {
   if (open) {
     const tail = tails.get(key);
     if (tail !== undefined) return tail;
-    const tokens: Token[] = Lexer.lex(raw, options);
+    const tokens: Token[] = lexWhole(raw, options, references);
     tails.set(key, tokens);
     if (tails.size > TAIL_LIMIT) {
       const oldest = tails.keys().next().value;
@@ -169,7 +250,7 @@ export function lexBlock(raw: string, open = false, codex = true): Token[] {
     }
     return tokens;
   }
-  const tokens: Token[] = Lexer.lex(raw, options);
+  const tokens: Token[] = lexWhole(raw, options, references);
   lru.set(key, tokens);
   while (lru.size > LRU_LIMIT) {
     const oldest = lru.keys().next().value;

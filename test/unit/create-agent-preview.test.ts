@@ -8,7 +8,7 @@ vi.mock("react-native", () => import("./helpers/rn-mock"));
 const clipboard = vi.hoisted(() => ({ copyText: vi.fn(async (_text: string) => {}), show: vi.fn(), error: vi.fn() }));
 vi.mock("@getpaseo/plugin/client/ui", async () => {
   const rn = await import("./helpers/rn-mock");
-  return { Icon: rn.View, ScrollView: rn.ScrollView, TextInput: rn.TextInput,
+  return { ProviderIcon: "ProviderIcon", Icon: rn.View, ScrollView: rn.ScrollView, TextInput: rn.TextInput,
     copyText: clipboard.copyText, useToast: () => ({ show: clipboard.show, error: clipboard.error }) };
 });
 const host = vi.hoisted(() => {
@@ -402,7 +402,7 @@ describe("create_agent preview", () => {
 
 const statusBody = "# Result\n\n**Cursor OK**\n\n" + "Long response\n".repeat(80);
 const messageEvent: Record<AgentStatus, AgentMessage["event"]> = {
-  message: "message", finished: "finished", errored: "errored", "needs permission": "permission-required", "was closed": "closed", "was canceled": "errored",
+  message: "message", finished: "finished", errored: "errored", "needs permission": "permission-required", "was closed": "closed", "was archived": "closed", "was deleted": "closed", "was canceled": "errored",
 };
 function statusView(status: AgentStatus = "finished") {
   const text = status === "message" ? statusBody : `Agent ${agentId} (卡片测试 · Cursor) ${status}.\n\n<agent-response>\n${statusBody}\n</agent-response>`;
@@ -754,6 +754,30 @@ describe("whole detail translations", () => {
     expect(renderer!.root.findByType(MarkdownView).props.text).toBe(statusBody);
   });
 
+  it.each([
+    ["android", "message", "user_message"],
+    ["ios", "finished", "assistant_message"],
+    ["web", "message", "user_message"],
+  ] as const)("translates raw agent text independently on %s (%s)", async (os, status, sourceKind) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+    configured();
+    await act(async () => { renderer = TestRenderer.create(draw(statusView(status))); });
+    await press("Show raw text");
+    expect(host.rpc).not.toHaveBeenCalled();
+    await act(async () => translateButton().props.onPress({ stopPropagation() {} }));
+    expect(host.rpc).toHaveBeenCalledWith(expect.objectContaining({ action: "start", text: statusBody, sourceKind }));
+    expect(renderer!.root.findByType(PreviewLines).props.text).toBe("译文\n\n完整内容");
+    await press("Copy result");
+    expect(clipboard.copyText).toHaveBeenLastCalledWith(statusBody);
+    await press("Render Markdown");
+    expect(renderer!.root.findByType(MarkdownView).props.text).toBe(statusBody);
+    await press("Show raw text");
+    expect(renderer!.root.findByType(PreviewLines).props.text).toBe("译文\n\n完整内容");
+    await act(async () => translateButton().props.onPress({ stopPropagation() {} }));
+    expect(renderer!.root.findByType(PreviewLines).props.text).toBe(statusBody);
+    expect(host.rpc).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["web", "ios", "android"])("translates agent messages in previews and preserves raw and copy sources on %s", async (os) => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
     configured();
@@ -938,6 +962,10 @@ describe("whole detail translations", () => {
         data, tokens, defaultExpanded: true, timelineCard: true,
       })));
     });
+    // The question's own switch and translate share the card header's title row.
+    const rowActions = renderer!.root.findByProps({ testID: "timeline-row-actions" });
+    expect(rowActions.findAll((node) => String(node.type) === "Pressable" && node.props.accessibilityLabel === "Show raw data")).toHaveLength(1);
+    expect(rowActions.findAll((node) => String(node.type) === "Pressable" && node.props.testID === "question-translate")).toHaveLength(1);
     await press("Show raw data");
     expect(textOf(renderer!.toJSON())).toContain(rawText);
     await act(async () => translateButton("question-translate").props.onPress({ stopPropagation() {} }));

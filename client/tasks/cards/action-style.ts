@@ -42,14 +42,14 @@ export function keepsAnswerLabel(button: PermissionButton, buttons: readonly Per
   return buttons.filter((other) => other.kind === "respond" && !other.answers && other.action.behavior === button.action.behavior).length > 1;
 }
 
-export type CardButtonLook = "primary" | "plain" | "danger" | "answer" | "archive" | "read" | "unread";
+export type CardButtonLook = "primary" | "plain" | "neutral" | "danger" | "answer" | "archive" | "read" | "unread";
 
 /**
  * Every Tasks action button's colours, on the card, in the details sidebar
  * and in the phone sheet's bar: an outline whose border, label and icon carry
  * its hue, with no fill. Desktop hover deepens the shadow. A phone or iPad
  * deepens it while pressed, and grows. `hover` is the wash for an open stop
- * menu and for contrast, not a hover or press fill. Plain grey (Open tab),
+ * menu and for contrast, not a hover or press fill. Neutral grey (Open tab),
  * Allow's accent, Stop and Deny's danger, "Answer"'s needs-input amber,
  * Archive's yellow, Mark read's unread green. Mark unread uses that same
  * success green for its frame and label; its dot is the review lane's.
@@ -58,6 +58,8 @@ export type CardButtonLook = "primary" | "plain" | "danger" | "answer" | "archiv
 export function buttonHue(tokens: TaskTokens, look: CardButtonLook): { color: string; border: string; hover: string } {
   const card = tokens.card;
   switch (look) {
+    case "neutral":
+      return { color: tokens.foreground, border: tokens.borderStrong, hover: card.controlHover };
     case "primary":
       return { color: card.primaryText, border: card.primaryBorder, hover: card.primaryHover };
     case "danger":

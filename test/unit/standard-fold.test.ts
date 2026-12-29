@@ -16,6 +16,18 @@ const edit = call("Edit", { type: "edit", filePath: "a.ts", unifiedDiff: "@@\n-a
 const write = call("Write", { type: "write", filePath: "b.ts", content: "x\n" });
 
 describe("standard work card fold", () => {
+  it("folds only completed multi-file edit results into the standard card", () => {
+    const perFileResults = [{ path: "a.ts" }, { path: "b.ts" }];
+    const detail = { type: "unknown", input: {}, output: { details: { perFileResults } } } as const;
+    const batch = call("edit", detail);
+    expect(rows(batch, FOLDING)).toBe(0);
+    expect(rows(batch, { ...FOLDING, timelineLevel: "detailed" })).toBe(1);
+    expect(rows(batch, { ...FOLDING, assistantMarkdown: false })).toBe(1);
+    expect(rows(call("edit", detail, "running"), FOLDING)).toBe(1);
+    expect(rows(call("edit", { type: "unknown", input: {}, output: null }), FOLDING)).toBe(1);
+    expect(foldedWorkVerb(call("other", detail))).toBeNull();
+  });
+
   it("drops successful edit and write rows while the plugin draws assistant replies", () => {
     expect(rows(edit, FOLDING)).toBe(0);
     expect(rows(write, FOLDING)).toBe(0);
@@ -60,6 +72,8 @@ describe("standard work card fold", () => {
       call("apply_patch", { type: "edit", filePath: "a.ts" }, "failed"),
       call("request_user_input", { type: "plain_text", text: "question" }),
       call("request_user_input", { type: "plain_text", text: "question" }, "failed"),
+      call("ask_question", { type: "unknown", input: { questions: [{ question: "Proceed?", options: ["Yes", "No"] }] }, output: null }),
+      call("ask_question", { type: "unknown", input: { questions: [{ question: "Proceed?", options: ["Yes", "No"] }] }, output: null }, "failed"),
       call("plan_approval", { type: "plan", text: "plan" }),
       call("Agent", { type: "sub_agent", description: "work", log: "" }),
       call("Agent", { type: "sub_agent", description: "work", log: "" }, "failed"),
@@ -71,6 +85,8 @@ describe("standard work card fold", () => {
     }
     expect(rows(call("apply_patch", { type: "edit", filePath: "a.ts", unifiedDiff: "@@\n-a\n+b" }), FOLDING)).toBe(1);
     expect(rows(call("request_user_input", { type: "plain_text", text: "question" }), FOLDING)).toBe(1);
+    expect(rows(call("ask_question", { type: "unknown", input: { questions: [{ question: "Proceed?", options: ["Yes", "No"] }] }, output: null }), FOLDING)).toBe(1);
+    expect(rows(call("ask_question", { type: "unknown", input: { questions: [{ question: "Proceed?", options: ["Yes", "No"] }] }, output: null }), { ...FOLDING, timelineLevel: "simple" })).toBe(1);
     expect(rows(call("plan_approval", { type: "plan", text: "plan" }), FOLDING)).toBe(1);
     expect(rows(call("Agent", { type: "sub_agent", description: "work", log: "" }), FOLDING)).toBe(1);
   });

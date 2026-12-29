@@ -73,6 +73,13 @@ async function fixture() {
 }
 
 describe("background title generation", () => {
+  it("creates the helper agent in the background so its completion raises no attention", async () => {
+    const f = await fixture();
+    f.start();
+    expect(await f.settle()).toMatchObject({ state: "done" });
+    expect(f.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ background: true, title: "Title generator" }));
+  });
+
   it("restores the recorded title only while the generated title remains current", async () => {
     const f = await fixture();
     f.start();
@@ -298,7 +305,7 @@ describe("background title generation", () => {
 
   it("exposes each selectable model's thinking options and default in the settings catalog", async () => {
     const handle = vi.fn();
-    registerTitleGeneration({ registerSettings: vi.fn(), handle, on: vi.fn() } as unknown as Parameters<typeof registerTitleGeneration>[0], vi.fn(), () => true, vi.fn());
+    registerTitleGeneration({ registerSettings: vi.fn(), handle, addHook: vi.fn() } as unknown as Parameters<typeof registerTitleGeneration>[0], vi.fn(), () => true, vi.fn());
     const models = handle.mock.calls.find(([contract]) => contract.name === titleModelsRpc.name)![1];
     const paseo = { providers: {
       snapshot: async () => ({ entries: [{ provider: "claude", enabled: true, label: "Claude" }, { provider: "codex-newapi", enabled: true, label: "Codex (NewAPI)" }, { provider: "omp", enabled: true }, { provider: "cursor", enabled: false, label: "Cursor" }] }),
@@ -602,12 +609,20 @@ describe("background title generation", () => {
     expect(f.rename).not.toHaveBeenCalled();
   });
 
-  it("reports missing project placement without provisioning a helper", async () => {
+  it("generates a title for a projectless task without passing a project ID", async () => {
     const f = await fixture();
     f.original.project = null;
     f.start();
-    expect(await f.settle()).toEqual({ state: "error", error: "The original agent has no project placement." });
-    expect(f.workspace).not.toHaveBeenCalled();
+    expect(await f.settle()).toMatchObject({ state: "done" });
+    expect(f.workspace).toHaveBeenCalledExactlyOnceWith({ source: { kind: "directory", path: f.directory }, background: true, title: "Title generation" });
+    expect(f.rename).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the workspace check when applying a manually generated title", async () => {
+    const f = await fixture();
+    f.refreshWorkspace.mockResolvedValueOnce({ projectId: "source-project", name: "Original" }).mockResolvedValue(null);
+    f.start();
+    expect(await f.settle()).toMatchObject({ state: "error", error: expect.stringContaining("workspace_unavailable") });
     expect(f.rename).not.toHaveBeenCalled();
   });
 
@@ -677,6 +692,15 @@ describe("title when the first message starts", () => {
     expect(await f.started()).toBe(true);
     expect(await f.settle()).toMatchObject({ state: "done" });
     expect(f.run.mock.calls[1]![0]).toBe(`${DEFAULT_TITLE_PROMPT}\n\n${JSON.stringify({ messages: [{ role: "user_message", text }] })}`);
+  });
+
+  it("saves an automatic title if the workspace archives while the helper runs", async () => {
+    const f = await first();
+    f.refreshWorkspace.mockResolvedValueOnce({ projectId: "source-project", name: "Original" }).mockResolvedValue(null);
+    expect(await f.started()).toBe(true);
+    expect(await f.settle()).toMatchObject({ state: "done" });
+    expect(f.rename).toHaveBeenCalledExactlyOnceWith("source", "Updated 中文 title");
+    expect(f.setTitle).not.toHaveBeenCalled();
   });
 
   it("updates the workspace only when its current name matches the original task title", async () => {
@@ -877,11 +901,11 @@ describe("title when the first message starts", () => {
     expect(f.create).toHaveBeenCalledTimes(1);
   });
 
-  it("registers only a turn-start hook and returns before title generation", () => {
-    const on = vi.fn();
-    registerTitleGeneration({ registerSettings: vi.fn(() => ({ read: async () => ({ status: "ready", revision: "1", values: titleGenerationSettingsSchema.parse({}) }) })), handle: vi.fn(), on } as unknown as Parameters<typeof registerTitleGeneration>[0], vi.fn(), () => true, vi.fn());
-    expect(on.mock.calls.map(([name]) => name)).toEqual(["agent.turn_started"]);
-    expect(on.mock.calls[0]![1]({ agent: { id: "a", cwd: "/x", provider: "codex" }, turnId: "t1" }, { paseo: {} })).toBeUndefined();
+  it("registers only a turn-start hook and returns before title generation", async () => {
+    const addHook = vi.fn();
+    registerTitleGeneration({ registerSettings: vi.fn(() => ({ read: async () => ({ status: "ready", revision: "1", values: titleGenerationSettingsSchema.parse({}) }) })), handle: vi.fn(), addHook } as unknown as Parameters<typeof registerTitleGeneration>[0], vi.fn(), () => true, vi.fn());
+    expect(addHook.mock.calls.map(([name]) => name)).toEqual(["agent.turn.before"]);
+    await expect(addHook.mock.calls[0]![1]({ agent: { id: "a", cwd: "/x", provider: "codex" }, turnId: "t1" }, { paseo: {} })).resolves.toBeUndefined();
   });
 });
 

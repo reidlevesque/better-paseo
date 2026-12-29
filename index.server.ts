@@ -17,6 +17,8 @@ import { openSystemTerminal } from "./server/open-terminal";
 import { PREFERENCES_SETTINGS, type FileOpenApp } from "./shared/preferences-settings";
 import { homeDirectoryRpc, isHtmlPath, installedEditorsRpc, MISSING_PREFIX, revealPathRpc, type FileOpenErrorKind } from "./shared/file-rpc";
 import { embeddedFontsRpc } from "./shared/font-rpc";
+import { localePackRpc } from "./shared/locale-rpc";
+import { LOCALE_PACKS } from "./server/locale-packs";
 import { highlightRpc } from "./shared/highlight-rpc";
 import { replyAttachment } from "./server/image-attachments";
 import { readUploadImage } from "./server/upload-images";
@@ -25,8 +27,10 @@ import { imageRpc } from "./shared/image-rpc";
 import { fileStatRpc } from "./shared/file-stat-rpc";
 import { isPdfPath, pdfFileRpc, previewsAsText, textFileRpc, workspacePanelOnly } from "./shared/text-file-rpc";
 import { previewPdfFile, previewTextFile } from "./server/text-file";
-import { faviconRpc } from "./shared/favicon-rpc";
-import { createFaviconLookup } from "./server/favicon";
+import { faviconRpc, resolveFaviconRpc } from "./shared/favicon-rpc";
+import { mentionAvatarRpc, mentionProfileRpc } from "./shared/mention-avatar";
+import { readMentionAvatar, readMentionProfile } from "./server/mention-avatar";
+import { createFaviconLookup, createSiteIconLookup } from "./server/favicon";
 import { linkTitleRpc } from "./shared/link-title-rpc";
 import { createLinkTitleLookup } from "./server/link-title";
 import { markBitmapsRpc } from "./shared/mark-rpc";
@@ -37,6 +41,7 @@ import { createHighlightService } from "./server/highlight-service";
 import { HIGHLIGHT_WORKER } from "./server/highlight-worker-source";
 import { MARK_BITMAPS } from "./server/mark-bitmaps";
 import { writePerfDump } from "./server/perf-dump";
+import { workspaceApi } from "./server/tasks/provider-subagents";
 import { registerTasksServer } from "./server/tasks/register";
 import { registerTimelineTranslation } from "./server/translation/service";
 import { registerTurnUsageServer } from "./server/turn-usage";
@@ -159,26 +164,27 @@ async function resolveSelector(
   const whole = expandHome(trimmed);
   if (!whole) return { error: "No path" };
   if (isNetworkOrDevicePath(whole)) return { error: "Not a local path" };
-  const wholeTarget = isAbsolute(whole) ? whole : resolve(cwd, whole);
+  const baseCwd = cwd ? expandHome(cwd) : cwd;
+  const wholeTarget = isAbsolute(whole) ? whole : resolve(baseCwd, whole);
   if (await exists(wholeTarget)) return { path: wholeTarget };
   const stripped = expandHome(stripSelector(trimmed));
   if (!stripped) return { error: "No path" };
   if (isNetworkOrDevicePath(stripped)) return { error: "Not a local path" };
-  const strippedTarget = isAbsolute(stripped) ? stripped : resolve(cwd, stripped);
+  const strippedTarget = isAbsolute(stripped) ? stripped : resolve(baseCwd, stripped);
   if (strippedTarget !== wholeTarget && await exists(strippedTarget)) return { path: strippedTarget };
   if (options?.allowWorkspaceSearch && options.workspaceRoot) {
-    const first = await findInWorkspace(wholeTarget, cwd, homedir(), options.workspaceRoot);
+    const first = await findInWorkspace(wholeTarget, baseCwd, homedir(), options.workspaceRoot);
     if (first.kind === "found") return { path: first.path };
     if (first.kind === "ambiguous") return { error: "Multiple matching files in workspace", errorKind: "ambiguous" };
     if (strippedTarget !== wholeTarget) {
-      const second = await findInWorkspace(strippedTarget, cwd, homedir(), options.workspaceRoot);
+      const second = await findInWorkspace(strippedTarget, baseCwd, homedir(), options.workspaceRoot);
       if (second.kind === "found") return { path: second.path };
       if (second.kind === "ambiguous") return { error: "Multiple matching files in workspace", errorKind: "ambiguous" };
     }
   }
   if (options?.allowBeside) {
-    const beside = await findBesideCwd(wholeTarget, cwd, homedir(), options.getProjectRoots)
-      ?? (strippedTarget !== wholeTarget ? await findBesideCwd(strippedTarget, cwd, homedir(), options.getProjectRoots) : null);
+    const beside = await findBesideCwd(wholeTarget, baseCwd, homedir(), options.getProjectRoots)
+      ?? (strippedTarget !== wholeTarget ? await findBesideCwd(strippedTarget, baseCwd, homedir(), options.getProjectRoots) : null);
     if (beside) return { path: beside };
   }
   // A moved ImageView file can no longer prove that a space belonged to its name.
@@ -236,7 +242,7 @@ async function resolveMaterializedProviderImage(target: string): Promise<string 
 async function resolveInsideWorkspace(target: string, cwd: string): Promise<string | null> {
   if (!cwd) return null;
   try {
-    const [realCwd, realTarget] = await Promise.all([realpath(cwd), realpath(target)]);
+    const [realCwd, realTarget] = await Promise.all([realpath(expandHome(cwd)), realpath(target)]);
     return isWithinDir(realCwd, realTarget) ? realTarget : null;
   } catch {
     return null;
@@ -367,7 +373,16 @@ export default function contribute(hostContext: PluginServerContext) {
   });
 
   const lookupFavicon = createFaviconLookup();
+  const lookupSiteIcon = createSiteIconLookup();
+  server.handle(resolveFaviconRpc, async ({ host, googleAllowed }) => {
+    const site = await lookupSiteIcon(host);
+    if (site.dataUri || !googleAllowed) return { ...site, fromSite: true };
+    const google = await lookupFavicon(host);
+    return { ...google, retry: google.retry || (!google.dataUri && site.retry), fromSite: false };
+  });
   server.handle(faviconRpc, async ({ host }) => lookupFavicon(host));
+  server.handle(mentionProfileRpc, async ({ openId }) => readMentionProfile(openId));
+  server.handle(mentionAvatarRpc, async ({ openId }) => readMentionAvatar(openId));
   const lookupTitle = createLinkTitleLookup();
   server.handle(linkTitleRpc, async ({ url }) => lookupTitle(url));
 
@@ -475,7 +490,7 @@ export default function contribute(hostContext: PluginServerContext) {
       if (!confined) {
         const denied = { ...empty, error: "Image is outside the workspace" };
         if (!input.agentId || !context?.paseo) return denied;
-        const owner = context.paseo.agents.ref(input.agentId);
+        const owner = (await workspaceApi(context.paseo)).agents.ref(input.agentId);
         const agent = (await owner.refresh())?.agent;
         if (!agent || agent.cwd !== input.cwd) return denied;
         const attachment = input.imageReplyAt !== undefined && input.imageBatch?.includes(input.path)
@@ -544,6 +559,22 @@ export default function contribute(hostContext: PluginServerContext) {
 
   // The embedded faces, asked for only by a web reader who picks Inter.
   server.handle(embeddedFontsRpc, async () => ({ faces: [...EMBEDDED_FONTS] }));
+
+  // Compiled JSON locale packs for non-builtin languages (fetched on demand).
+  server.handle(localePackRpc, async ({ locale, expectedVersion, expectedHash }) => {
+    const pack = LOCALE_PACKS[locale];
+    if (!pack) {
+      return { ok: false as const, error: "unsupported_locale" as const, message: `Locale "${locale}" is not bundled on this server.` };
+    }
+    if (pack.version !== expectedVersion || pack.hash !== expectedHash) {
+      return {
+        ok: false as const,
+        error: "version_mismatch" as const,
+        message: `Locale "${locale}" version/hash mismatch (server ${pack.version}:${pack.hash.slice(0, 8)}).`,
+      };
+    }
+    return { ok: true as const, locale: pack.locale, version: pack.version, hash: pack.hash, messages: pack.messages };
+  });
 
   // Brand marks by id, asked for by the rows that draw them.
   server.handle(markBitmapsRpc, async ({ ids }) => {

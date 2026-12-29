@@ -1,8 +1,8 @@
 import React, { useContext, type ReactNode } from "react";
 import { Platform, type TextStyle } from "react-native";
-import { useRpc } from "../../../debug/use-rpc";
 import { useToast } from "@getpaseo/plugin/client/ui";
-import { isHtmlPath, revealPathRpc } from "../../../../shared/file-rpc";
+import { isHtmlPath } from "../../../../shared/file-rpc";
+import { useRevealPath } from "../../../use-reveal-path";
 import { copyOpenerFallback, fileOpenError } from "../../../i18n/file-open-error";
 import { ProseSpan } from "../../../ui/prose-text";
 import { resolveLocalLink } from "./local-path";
@@ -12,7 +12,6 @@ import { useInputCapabilities } from "../../../ui/use-input-capabilities";
 import type { RenderContext } from "./context";
 import { dashKey, ensureLinkHoverStyle, linkHoverProps, linkLabelProps } from "./link-hover";
 import { useFilePreview } from "../../../details/file-preview";
-import { hostHtmlFrame } from "../../../details/host-frames";
 import { fileLinkCardData } from "../../link-card-model";
 
 /**
@@ -25,6 +24,7 @@ import { fileLinkCardData } from "../../link-card-model";
  */
 export function LocalLink({
   path,
+  anchor,
   label = path,
   context,
   children,
@@ -32,6 +32,7 @@ export function LocalLink({
   markdownLink,
 }: {
   path: string;
+  anchor?: string;
   label?: string;
   context: RenderContext;
   children: ReactNode;
@@ -48,12 +49,10 @@ export function LocalLink({
   const preview = useFilePreview(context, absolutePath);
   const touchFirst = capabilities.touch && !capabilities.hover;
   const web = Platform.OS === "web";
-  const openPath = useRpc(revealPathRpc);
   const toast = useToast();
+  const { reveal: openPath } = useRevealPath(toast);
   const html = isHtmlPath(absolutePath);
   const htmlLink = !foreign && web && capabilities.hover && html;
-  // On older Paseo hosts without HtmlFrame, desktop HTML links keep opening in the default browser.
-  const preferBrowser = htmlLink && hostHtmlFrame() === null;
   if (web) ensureLinkHoverStyle(context.tokens.link);
   // `onPress` on a Text, as for a web link: a View mid sentence would break
   // the line box.
@@ -62,7 +61,7 @@ export function LocalLink({
       selectable
       accessibilityRole="link"
       accessibilityLabel={absolutePath}
-      accessibilityHint={!preferBrowser && preview ? "Opens in Paseo" : htmlLink ? "Opens in the default browser" : touchFirst ? "Copies the link text" : !reveal ? "Copies the path" : "Opens or reveals the path"}
+      accessibilityHint={preview ? "Opens in Paseo" : htmlLink ? "Opens in the default browser" : touchFirst ? "Copies the link text" : !reveal ? "Copies the path" : "Opens or reveals the path"}
       onPress={() => {
         const copyLabel = () => void copy(label, { feedback: "toast" });
         const openInBrowser = () => {
@@ -74,20 +73,21 @@ export function LocalLink({
             .catch((error: unknown) => toast.error(String(error)));
         };
         // Text, HTML, SVG, and PDF files open in Paseo; large/unreadable desktop HTML falls back to the default browser.
-        if (!preferBrowser && preview?.(absolutePath, copyLabel, htmlLink ? openInBrowser : undefined)) return;
+        if (preview?.(absolutePath, copyLabel, htmlLink ? openInBrowser : undefined, { anchor })) return;
         if (htmlLink) {
           openInBrowser();
           return;
         }
         // Another machine's path: the path is what a press copies, as where nothing opens it.
         if (foreign) return void copy(absolutePath, { feedback: "toast", label: "Copy path" });
+        if (anchor && pathContext.openSection) return pathContext.openSection(absolutePath, anchor);
         if (touchFirst) return copyLabel();
         if (!reveal) void copy(absolutePath, { feedback: "toast", label: "Copy path" });
         else reveal(absolutePath, copyLabel);
       }}
       {...(web ? { dataSet: {
         ...linkHoverProps.dataSet,
-        ...(markdownLink && html && { bchtmllink: "" }),
+        ...(markdownLink && { bclinkarrow: "" }),
         bcdash: dashKey(context.tokens.link),
         ...(context.links && !foreign && fileLinkCardData(absolutePath, pathContext.home, context.links.pane)),
       } } : null)}

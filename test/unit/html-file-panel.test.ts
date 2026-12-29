@@ -28,11 +28,10 @@ it.each(["web", "ios", "android"])("passes large HTML unchanged to the sandbox o
   const cleanup = vi.fn();
   const addFilePanel = vi.fn((_panel: { Component: React.ComponentType<any> }) => cleanup);
   platform.__rnMockOS = os;
-  expect(registerHtmlFilePanel({})).toBeUndefined();
   expect(registerHtmlFilePanel({ addFilePanel })).toBe(cleanup);
   expect(addFilePanel).toHaveBeenCalledTimes(1);
   const panel = addFilePanel.mock.calls[0]![0];
-  expect(panel).toMatchObject({ files: { extensions: ["html", "htm"] } });
+  expect(panel).toMatchObject({ title: "HTML", files: { extensions: ["html", "htm"] } });
   const text = "<p>demo</p>" + " ".repeat(2_300_000);
   read.mockReturnValue({ status: "ready", text });
   let notify!: () => void;

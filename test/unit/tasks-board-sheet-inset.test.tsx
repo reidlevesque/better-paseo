@@ -32,7 +32,7 @@ describe("board sheet bottom spacing", () => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
     let renderer!: TestRenderer.ReactTestRenderer;
     const sheet = (detent: "half" | "full") => (
-      <BoardSheet area={600} bottomInset={bottomInset} fit={0.58} open detent={detent} onDetent={() => {}} onClose={() => {}} theme={theme} labels={{ grow: "Grow", shrink: "Shrink" }}><></></BoardSheet>
+      <BoardSheet fullHeight={592} bottomInset={bottomInset} halfHeight={348} open detent={detent} onDetent={() => {}} onClose={() => {}} theme={theme} labels={{ grow: "Grow", shrink: "Shrink", close: "Close" }}><></></BoardSheet>
     );
     act(() => {
       renderer = TestRenderer.create(sheet("half"));
@@ -56,9 +56,13 @@ describe("board sheet bottom spacing", () => {
       expect(body.shadowOpacity).toBeUndefined();
       expect(clip!.props.pointerEvents).toBe("box-none");
       expect(StyleSheet.flatten(clip!.props.style)).toMatchObject({
-        left: 8, right: 8, bottom: bottomInset, borderBottomLeftRadius: 16, borderBottomRightRadius: 16, overflow: "hidden",
+        top: 0, left: 8, right: 8, bottom: bottomInset, borderBottomLeftRadius: 16, borderBottomRightRadius: 16, overflow: "hidden",
       });
     }
+    const scrim = node("board-sheet-scrim");
+    expect(scrim).toBeDefined();
+    expect(node("board-sheet-outside")!.props.accessibilityLabel).toBe("Close");
+    expect(StyleSheet.flatten(scrim!.props.style)).toMatchObject({ top: 0, bottom: 0, left: 0, right: 0, zIndex: 18 });
     expect(body).toMatchObject({ height: 592, borderTopLeftRadius: 16, borderTopRightRadius: 16 });
     expect(StyleSheet.flatten(node("board-sheet-grabber")!.props.style)).toMatchObject({ width: 30, height: 4 });
     expect(StyleSheet.flatten(node("board-sheet-content")!.props.style).paddingBottom).toBe(4);

@@ -2,6 +2,7 @@ import { chatTarget } from "../cards/detail-chat";
 import { SidebarFilePanel } from "../../details/file-preview";
 import { useHomeDirectory } from "../../state/home-directory";
 import { useDetailTimeline } from "../data/todo-summary";
+import { canWriteBoard, ownsBoard } from "./access";
 import { selectionWithoutComposer } from "../../components/selection-actions";
 import { PreferenceSyncSlot } from "../../state/preference-sync-slot";
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -17,9 +18,11 @@ import { liftStyle, scaleStyle, surfaceLift } from "../cards/surface-lift";
 import { usePressCue } from "../cards/action-pressable";
 import { hoverFill } from "../hover-fill";
 import { HoverControl } from "../hover-control";
-import { BrandMark, DETAIL_CARD, DetailActionBar, DetailCard, detailGutter, detailScrollProps, outsideIndicator, ProjectIcon, requestInSection, StatusIcon, TagMark, TaskDetailCards, taskTokens, tildePath, type DetailNotice, type TaskTokens } from "../cards";
+import { BrandMark, DETAIL_CARD, DetailActionBar, DetailCard, detailGutter, detailScrollProps, outsideIndicator, ProjectIcon, requestInSection, RoundIcon, StatusIcon, TagMark, TaskDetailCards, taskTokens, tildePath, type DetailNotice, type TaskTokens } from "../cards";
+import { TASK_TOOLBAR_METRICS } from "../toolbar-metrics";
 import { LANE_STATUS, searchMessageKey, taskKey, turnRunning, type LaneId, type TaskCard } from "../model";
 
+import { cardActions } from "../actions/card-actions";
 import { activeStopChildren } from "../actions/stop-targets";
 import { SheetFoot, SheetScrollRoom } from "../sheet-motion";
 import { useFirstPrompt } from "../data/first-prompt";
@@ -29,7 +32,7 @@ import { detailsShowNote, useQuestionContext } from "../data/question-context";
 import { useSessionTokens } from "../data/session-tokens";
 import { useSubagentTimeline } from "../data/subagent-timeline";
 import { FILTER_GROUP_ORDER, FILTER_ICONS, buildFilterOptions, clearedParams, filterSummary, shownFilterOptions, toggleProject, type FilterOption, type ShownFilterOptions } from "./filter-options";
-import { RollingCount, RollingTotal } from "./board-parts";
+import { detailStop, RollingCount, RollingTotal } from "./board-parts";
 import { useRequestProjectIcons } from "./project-icons";
 import { toggleItem, toggleLabelItem } from "./params";
 import { matchesSearch, searchWords } from "./search";
@@ -93,23 +96,31 @@ export function sameDetailsBoard(last: BoardController, next: BoardController): 
 
 /** The action bar's part of a card's details: what it can do now. */
 function detailActions(board: BoardController, card: TaskCard) {
-  // Another host's card: Stop and the marks go through this plugin's server, which does not know it.
   const local = !remoteCard(card);
-  const stopAvailable = local && !!board.callbacks.onStop && (card.stoppable || activeStopChildren(card).length > 0);
+  const actions = cardActions(card, board.callbacks);
   return {
     card,
     language: board.language,
     strings: board.strings.sidebar,
     onOpen: board.callbacks.onOpen,
-    stop: stopAvailable ? { phase: board.stop.phase(card.id), onPress: () => board.callbacks.onStop?.(card, { withChildren: !card.stoppable }) } : null,
+    stop: detailStop(board, card),
     permissionButtons: board.buttonsFor(card),
-    submitQuestions: board.submitQuestions,
+    submitQuestions: canWriteBoard(card.host) ? board.submitQuestions : undefined,
     questionDialog: board.questionDialog,
     onPermission: (button: Parameters<NonNullable<typeof board.callbacks.onPermission>>[1]) => board.callbacks.onPermission?.(card, button),
-    unarchive: board.unarchive.availableOn(card.host) ? board.unarchive : null,
-    archive: board.archive,
-    markRead: local && board.read.available ? board.read : null,
-    markUnread: local ? board.unread ?? null : null,
+    unarchive: card.subagent
+      ? (local && ownsBoard() ? { pending: () => board.subagentArchive.pending(readKey(card)), press: () => board.subagentArchive.unarchive(card) } : null)
+      : (board.unarchive.availableOn(card.host) ? board.unarchive : null),
+    archive: card.subagent
+      ? (local && ownsBoard() ? { pending: () => board.subagentArchive.pending(readKey(card)) || board.read.pending(readKey(card)) || (board.unread?.pending(readKey(card)) ?? false), press: () => board.subagentArchive.archive(card) } : null)
+      : canWriteBoard(card.host) && board.callbacks.onArchive ? board.archive : null,
+    markRead: actions.onRead
+      ? (card.subagent ? { pending: (key: string) => board.read.pending(key) || board.subagentArchive.pending(key), press: board.read.press } : board.read)
+      : null,
+    markUnread: actions.onUnread
+      ? (card.subagent && board.unread ? { pending: (key: string) => board.unread.pending(key) || board.subagentArchive.pending(key), press: board.unread.press } : board.unread ?? null)
+      : null,
+
   };
 }
 
@@ -119,12 +130,14 @@ function DetailsSidebarView(props: DetailsSidebarProps) {
   // Pixel-by-pixel resizes only change the browser's layout, not this subtree.
   const [layout, setLayout] = useState({ short: false, wide: false });
   // A menu is for a task on the host of the card shown (it, or one of its subtasks): another host's or parent's same-id card is not it.
-  const [menu, setMenu] = useState<{ id: string; host: string | null; subagentParentId: string | null; point: { x: number; y: number } } | null>(null);
+  const [menu, setMenu] = useState<{ id: string; host: string | null; subagentParentId: string | null; updatedAt?: string; point: { x: number; y: number } } | null>(null);
   const shownHost = selection.host ?? null;
   const openMenu = useCallback(
-    (id: string, point: { x: number; y: number }, subagentParentId: string | null = null) =>
-      setMenu({ id, host: shownHost, subagentParentId, point }),
-    [shownHost],
+    (id: string, point: { x: number; y: number }, subagentParentId: string | null = null) => {
+      const target = board.cardOn(id, shownHost, subagentParentId);
+      setMenu({ id, host: shownHost, subagentParentId, updatedAt: target?.subagent ? target.timing.updatedAt : undefined, point });
+    },
+    [board.cardOn, shownHost],
   );
   const card = selectedCard(board, selection);
   useParentTitle(board, card);
@@ -132,7 +145,8 @@ function DetailsSidebarView(props: DetailsSidebarProps) {
   const back = selection.back[selection.back.length - 1];
   const backId = back?.id;
   const backCard = back ? board.cardOn(back.id, back.host ?? null, back.subagentParentId ?? null) : undefined;
-  const menuCard = menu ? board.cardOn(menu.id, menu.host, menu.subagentParentId) : undefined;
+  const rawMenuCard = menu ? board.cardOn(menu.id, menu.host, menu.subagentParentId) : undefined;
+  const menuCard = rawMenuCard && (!menu?.updatedAt || rawMenuCard.timing.updatedAt === menu.updatedAt) ? rawMenuCard : undefined;
 
   const showStats = props.stats !== false;
   // The counts' summary and the groups read the same options: built once here, and only while one of them is shown.
@@ -151,7 +165,7 @@ function DetailsSidebarView(props: DetailsSidebarProps) {
   const content = (
     <>
       {menu && menuCard ? <SidebarCardMenu board={board} card={menuCard} theme={theme} point={menu.point} onClose={() => setMenu(null)} /> : null}
-      {showStats ? <StatsCard board={board} options={options!} theme={theme} tokens={tokens} onLane={props.onLane} touch={props.touch} tabletSheet={tabletSheet} /> : null}
+      {showStats ? <StatsCard board={board} options={options!} theme={theme} tokens={tokens} onLane={props.onLane} onClose={card === undefined ? props.onSheetClose : undefined} touch={props.touch} tabletSheet={tabletSheet} /> : null}
       {card ? (
         <SidebarDetails
           board={board}
@@ -283,9 +297,20 @@ export function useDetailChat(board: BoardController, card: TaskCard | undefined
 function SidebarDetailsView(props: SidebarDetailsProps) {
   const { board, card, dispatch } = props;
   const strings = board.strings.sidebar;
+  const archivedLaneHidden = !props.shown && card.lane === "archived" && !board.showArchived;
+  const outsideHistoryWindow = !props.shown
+    && (card.lane === "archived" || card.lane === "done")
+    && board.params.doneWindow !== "all"
+    && (card.lane !== "archived" || board.showArchived)
+    && !board.inUnfilteredWindow(card);
+
   const notice: DetailNotice | null = props.shown
     ? null
-    : { icon: "EyeOff", text: strings.hidden, action: { label: board.strings.clearFilters, onPress: () => board.setParams((params) => ({ ...clearedParams(params), hideSubtasks: false })) } };
+    : archivedLaneHidden
+      ? { icon: "Archive", text: board.strings.archivedLane.hint, action: { label: board.strings.archivedLane.row, onPress: () => board.setShowArchived(true) } }
+      : outsideHistoryWindow
+        ? { icon: "Clock", text: board.strings.archivedLane.outsideWindow, action: { label: board.strings.archivedLane.showAllHistory, onPress: () => board.setParams((params) => ({ ...params, doneWindow: "all" })) } }
+        : { icon: "EyeOff", text: strings.hidden, action: { label: board.strings.clearFilters, onPress: () => board.setParams((params) => ({ ...clearedParams(params), hideSubtasks: false })) } };
   const chat = useDetailChat(board, card, props.tabs);
   const { firstPrompt, humanMessage, lastMessage, sessionTokens, questionContext, todo } = useDetailReads(board, card, chat.preview);
   return (<>
@@ -294,8 +319,9 @@ function SidebarDetailsView(props: SidebarDetailsProps) {
       key={props.tabs ? searchMessageKey(card) : undefined}
 
       chat={chat}
-      // Translation reads the agent on this plugin's server's daemon: not another host's.
-      translationAgentId={remoteCard(card) ? undefined : card.subagent ? card.parent?.id : card.id}
+      // Translation runs through this plugin's server (free service or the configured endpoint)
+      // and does not read the card's daemon, so another host's card translates too.
+      translationAgentId={card.subagent ? card.parent?.id ?? card.id : card.id}
       {...detailActions(board, card)}
       searchQuery={board.params.query}
       theme={props.theme}
@@ -314,7 +340,7 @@ function SidebarDetailsView(props: SidebarDetailsProps) {
         props.onReveal(agentId, card.host, null);
       }}
       onSubtaskMenu={props.onMenu}
-      titleUpdates={remoteCard(card) || card.subagent ? undefined : board.callbacks.titleUpdates}
+      titleUpdates={cardActions(card, board.callbacks).titleUpdates}
       todo={todo}
       firstPrompt={firstPrompt}
       sessionTokens={sessionTokens}
@@ -335,26 +361,30 @@ function SidebarDetailsView(props: SidebarDetailsProps) {
 
 function SidebarCardMenu(props: { board: BoardController; card: TaskCard; theme: PluginTheme; point: { x: number; y: number }; onClose(): void }) {
   const { board, card } = props;
-  const callbacks = board.callbacks;
-  const localReal = !remoteCard(card) && !card.subagent;
-  const titleUpdates = localReal ? callbacks.titleUpdates : undefined;
+  const callbacks = { ...board.callbacks, ...cardActions(card, board.callbacks) };
+  const titleUpdates = callbacks.titleUpdates;
   const title = useTitleUpdateState(titleUpdates, card.id);
   const children = activeStopChildren(card).length;
-  const canStop = localReal && (card.stoppable || children > 0) && !!callbacks.onStop;
+  const canStop = !card.subagent && (card.stoppable || children > 0) && !!callbacks.onStop;
   return <CardContextMenu point={props.point} card={card} theme={props.theme} strings={cardStrings(board.language)} onClose={props.onClose} actions={{
     autoTitle: titleUpdates ? () => titleUpdates.start(card.id) : undefined,
-    autoTitlePending: localReal && (title.state === "running" || board.callbacks.titleUpdates?.revealing().has(card.id)),
+    autoTitlePending: title.state === "running" || titleUpdates?.revealing().has(card.id),
     open: callbacks.onOpen && !card.subagent ? () => openOnHost(card.id, card, callbacks.onOpen) : undefined,
     focusHost: callbacks.onFocusHost ? () => callbacks.onFocusHost?.(card) : undefined,
     openParent: callbacks.onOpen && parentOpensInPaseo(card) ? () => openParent(card, callbacks.onOpen) : undefined,
     revealParent: card.parent ? () => revealOnHost(card.parent!.id, card, callbacks.onReveal, undefined, null) : undefined,
-    stop: canStop && board.stop.phase(card.id) !== "stopping" ? (withChildren) => callbacks.onStop?.(card, { withChildren, dialog: true }) : undefined,
+    stop: canStop && board.stop.phase(taskKey(card)) !== "stopping" ? (withChildren) => callbacks.onStop?.(card, { withChildren, dialog: true }) : undefined,
     children: canStop && card.stoppable ? children : 0,
     childrenOnly: !card.stoppable,
-    read: !canStop && card.readable && !remoteCard(card) && callbacks.onRead && !board.read.pending(readKey(card)) ? () => callbacks.onRead?.(card) : undefined,
-    unread: localReal && card.lane === "done" && !card.archived && callbacks.onUnread && !board.unread?.pending(card.id) ? () => callbacks.onUnread?.(card) : undefined,
-    unarchive: !card.subagent && card.archived === "agent" && remoteUnarchiveBlocked(card) === null && callbacks.onUnarchive && board.unarchive.availableOn(card.host) && !board.unarchive.pending(card.id, card.host) ? () => pressOnHost(card.id, card, callbacks.onUnarchive) : undefined,
-    archive: archivable(card) && callbacks.onArchive && !board.archive.pending(card.id, card.host) ? () => archiveOnHost(card, callbacks.onArchive) : undefined,
+    read: !canStop && card.readable && callbacks.onRead && !board.read.pending(readKey(card)) && !(card.subagent && board.subagentArchive.pending(readKey(card))) ? () => callbacks.onRead?.(card) : undefined,
+    unread: card.lane === "done" && !card.archived && callbacks.onUnread && !board.unread?.pending(readKey(card)) && !(card.subagent && board.subagentArchive.pending(readKey(card))) ? () => callbacks.onUnread?.(card) : undefined,
+    unarchive: card.subagent
+      ? (!remoteCard(card) && card.archived === "agent" && callbacks.onSubagentUnarchive && !board.subagentArchive.pending(readKey(card)) ? () => callbacks.onSubagentUnarchive?.(card) : undefined)
+      : (card.archived === "agent" && remoteUnarchiveBlocked(card) === null && callbacks.onUnarchive && board.unarchive.availableOn(card.host) && !board.unarchive.pending(card.id, card.host) ? () => pressOnHost(card.id, card, callbacks.onUnarchive) : undefined),
+    archive: card.subagent
+      ? (archivable(card) && callbacks.onSubagentArchive && !board.subagentArchive.pending(readKey(card)) && !board.read.pending(readKey(card)) && !board.unread?.pending(readKey(card)) ? () => callbacks.onSubagentArchive?.(card) : undefined)
+      : (canWriteBoard(card.host) && archivable(card) && callbacks.onArchive && !board.archive.pending(card.id, card.host) ? () => archiveOnHost(card, callbacks.onArchive) : undefined),
+
     filters: callbacks.onFilter && callbacks.filterState ? { state: callbacks.filterState(card), select: (by) => callbacks.onFilter?.(card, by) } : undefined,
   }} />;
 }
@@ -426,9 +456,10 @@ const SHORT_COLUMN = 640;
 const SHEET_SECTION = { borderWidth: 0, borderRadius: 0, boxShadow: "none" } as const;
 
 /** The board's lanes' counts after the filters, each with its lane's mark; a press shows the lane. */
-function StatsCard(props: { board: BoardController; options: ShownFilterOptions; theme: PluginTheme; tokens: TaskTokens; onLane(lane: LaneId): void; touch: boolean; tabletSheet: boolean }) {
+function StatsCard(props: { board: BoardController; options: ShownFilterOptions; theme: PluginTheme; tokens: TaskTokens; onLane(lane: LaneId): void; onClose?(): void; touch: boolean; tabletSheet: boolean }) {
   const { board, options, tokens } = props;
   const scale = useTasksFontScale();
+  const controls = props.touch ? TASK_TOOLBAR_METRICS.touch : TASK_TOOLBAR_METRICS.desktop;
   const [rowWidth, setRowWidth] = useState(0);
   const [measured, setMeasured] = useState<{ value: number; scale: number; width: number } | null>(null);
   const largestCount = Math.max(0, ...board.laneOrder.map((id) => board.lanes[id].cards.length));
@@ -437,8 +468,9 @@ function StatsCard(props: { board: BoardController; options: ShownFilterOptions;
   // from the row's one layout: a resize then measures one node, not one per lane.
   const headingWidth = rowWidth > 0 ? available - 2 * StyleSheet.hairlineWidth : null;
   const countSize = measured?.value === largestCount && measured.scale === scale && measured.width > 0 && available > 0
-    ? Math.min(F.base, Math.floor(F.base * available / measured.width * scale) / scale)
-    : F.base;
+    ? Math.min(F.xl, Math.floor(F.xl * available / measured.width * scale) / scale)
+    : F.xl;
+  const countLine = countSize === F.xl ? HOST_LINE.xl : Math.max(HOST_LINE.sm, Math.round(HOST_LINE.xl * countSize / F.xl));
   const summary = filterSummary(board.params, board.defaults, options, board.strings);
   return (
     <DetailCard tokens={tokens} style={{
@@ -448,14 +480,27 @@ function StatsCard(props: { board: BoardController; options: ShownFilterOptions;
       gap: 6,
       ...(props.tabletSheet ? { ...SHEET_SECTION, borderBottomWidth: StyleSheet.hairlineWidth } : null),
     }} testID="sidebar-stats">
-      <View style={{ paddingHorizontal: 4, flexDirection: "row", alignItems: "baseline", gap: 8 }}>
-        <View style={{ flexShrink: 0 }}>
-          <RollingTotal board={board} style={{ fontSize: F.base, fontWeight: "600", color: tokens.foreground, fontVariant: ["tabular-nums"] }} />
+      <View style={{ paddingHorizontal: 4, flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "baseline", gap: 8 }}>
+          <View style={{ flexShrink: 0 }}>
+            <RollingTotal board={board} style={{ fontSize: F.lg, lineHeight: HOST_LINE.lg, fontWeight: "600", color: tokens.foreground, fontVariant: ["tabular-nums"] }} />
+          </View>
+          {summary ? (
+            <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: F.sm, lineHeight: HOST_LINE.sm, color: tokens.foregroundMuted }}>
+              {summary}
+            </Text>
+          ) : null}
         </View>
-        {summary ? (
-          <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: F.sm, color: tokens.foregroundMuted }}>
-            {summary}
-          </Text>
+        {props.onClose ? (
+          <RoundIcon
+            icon="X"
+            label={board.strings.sidebar.close}
+            size={taskControlHeight(controls.button, scale)}
+            iconSize={props.touch ? controls.icon : taskControlHeight(controls.icon, scale)}
+            tokens={tokens}
+            onPress={props.onClose}
+            testID="sidebar-stats-close"
+          />
         ) : null}
       </View>
       <View testID="sidebar-stats-row" onLayout={(event) => setRowWidth(event.nativeEvent.layout.width)} style={{ flexDirection: "row", gap: 4 }}>
@@ -471,12 +516,13 @@ function StatsCard(props: { board: BoardController; options: ShownFilterOptions;
             animated={board.visible}
             touch={props.touch}
             countSize={countSize}
+            countLine={countLine}
             headingWidth={headingWidth}
             onPress={() => props.onLane(id)}
           />
         ))}
         <View pointerEvents="none" aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ position: "absolute", opacity: 0, flexDirection: "row" }}>
-          <Text key={`${largestCount}|${scale}`} testID="sidebar-stat-count-measure" onLayout={(event) => setMeasured({ value: largestCount, scale, width: event.nativeEvent.layout.width })} style={{ fontSize: F.base, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{largestCount}</Text>
+          <Text key={`${largestCount}|${scale}`} testID="sidebar-stat-count-measure" onLayout={(event) => setMeasured({ value: largestCount, scale, width: event.nativeEvent.layout.width })} style={{ fontSize: F.xl, lineHeight: HOST_LINE.xl, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{largestCount}</Text>
         </View>
       </View>
     </DetailCard>
@@ -494,6 +540,7 @@ function StatCell(props: {
   animated: boolean;
   touch: boolean;
   countSize: number;
+  countLine: number;
   /** The width the mark and label share, from the stats row's layout; null until it is laid out. */
   headingWidth: number | null;
   onPress(): void;
@@ -506,7 +553,7 @@ function StatCell(props: {
   const { hovered, hoverProps } = useHover();
   const press = usePressCue(hovered);
   const alert = props.lane === "needs_input" && (props.count ?? 0) > 0;
-  const countStyle = { fontSize: props.countSize, lineHeight: HOST_LINE.base, fontWeight: "600" as const, color: alert ? tokens.warning : tokens.foreground, fontVariant: ["tabular-nums" as const] };
+  const countStyle = { fontSize: props.countSize, lineHeight: props.countLine, fontWeight: "600" as const, color: alert ? tokens.warning : tokens.foreground, fontVariant: ["tabular-nums" as const] };
   return (
     <Pressable
       accessibilityRole="button"
@@ -649,7 +696,7 @@ function GroupCard(props: { board: BoardController; options: ShownFilterOptions;
       .map((project) => ({
         ...pick(project),
         lead: <ProjectIcon location={project.group} size={16} hostId={board.hostId} />,
-        iconFor: project.group.projectIcon === null ? project.id : undefined,
+        iconFor: project.group.projectId && project.group.projectIcon === null ? project.id : undefined,
         detail: project.group.projectPath ? tildePath(project.group.projectPath, project.group.projectPathForeign ? undefined : home) : undefined,
         toggle: () => board.setParams((params) => toggleProject(params, project)),
       }))

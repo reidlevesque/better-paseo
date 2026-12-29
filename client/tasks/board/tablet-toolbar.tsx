@@ -4,6 +4,7 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { TaskText as Text, HOST_FONT as F, useTasksFontScale, taskControlHeight } from "../typography";
 import { tipProps } from "../cards/card-hints";
+import { AutoCollapseMark } from "./auto-collapse-mark";
 import { taskTokens } from "../cards/tokens";
 import { liftStyle, surfaceLift } from "../cards/surface-lift";
 import { CornerBadge, HoverPressable, RollingTotal, SlashMark } from "./board-parts";
@@ -11,7 +12,7 @@ import { useReducedMotion } from "../../ui/use-reduced-motion";
 import { HAIRLINE, MOTION } from "./board-style";
 import { laneWidthMenuSections, sortMenuSections } from "./board-menus";
 import { CascadeMenu, type MenuSection } from "../../ui/menu/cascade-menu";
-import { menuChrome, menuWidth } from "../../ui/menu/menu-model";
+import { MENU, menuChrome, menuWidth } from "../../ui/menu/menu-model";
 import { activeFilterCount, resolveBoardParams } from "./params";
 import type { BoardController } from "./use-board";
 import { FullConversationSwitch, SearchCancelToggle, SearchInput, SearchStatusMark, useSearchStatusText } from "./search-loading";
@@ -102,6 +103,7 @@ export function TabletToolbar(props: {
     ] },
     { key: "visibility", items: [
       { key: "subtasks", label: strings.showSubtasks, icon: resolved.filters.hideSubtasks ? "List" : "Network", checked: !resolved.filters.hideSubtasks, keepOpen: true, onSelect: () => board.setParams((p) => ({ ...p, hideSubtasks: !(p.hideSubtasks ?? board.defaults.hideSubtasks) })) },
+      { key: "auto-collapse", label: strings.emptyLanes.auto, leading: <AutoCollapseMark enabled={board.autoCollapseEmptyLanes} color={theme.colors.foregroundMuted} size={MENU.icon} />, checked: board.autoCollapseEmptyLanes, keepOpen: true, onSelect: () => board.setAutoCollapseEmptyLanes(!board.autoCollapseEmptyLanes) },
       { key: "empty-lanes", label: props.emptyLanes.collapsed ? strings.emptyLanes.expand : strings.emptyLanes.collapse, icon: props.emptyLanes.collapsed ? "UnfoldHorizontal" : "FoldHorizontal", checked: props.emptyLanes.collapsed, disabled: props.emptyLanes.disabled, keepOpen: true, onSelect: props.emptyLanes.onToggle },
       { key: "archived", label: strings.archivedLane.row, icon: "Archive", checked: board.showArchived, keepOpen: true, onSelect: () => board.setShowArchived(!board.showArchived) },
     ] },
@@ -243,13 +245,16 @@ function ToolbarButton(props: { icon: string | React.ReactElement; label: string
   const scale = useTasksFontScale();
   const target = taskControlHeight(props.size ?? TASK_TOOLBAR_METRICS.touch.button, scale);
   const iconSize = TASK_TOOLBAR_METRICS.touch.icon;
+  // Mount the badge on the full button box rather than the 18px icon wrapper so
+  // Yoga's AtMost parent-width clamp does not wrap "99+" on native.
+  const badgeInset = (target - iconSize) / 2 - 4;
   return (
     <HoverPressable hoverTheme={props.theme} lift="toolbar" accessibilityRole="button" accessibilityLabel={props.label} accessibilityState={{ ...(props.selected === undefined ? {} : { selected: props.selected }), ...(props.expanded === undefined ? {} : { expanded: props.expanded }) }} {...tipProps(props.label)} onPress={props.onPress} testID={props.testID} style={(hovered, pressed, input) => ({ width: target, height: target, flexShrink: 0, borderRadius: target / 2, backgroundColor: props.expanded || (props.selected && !props.toggle && !props.hideSelectedBackground) ? colors.surface1 : "transparent", ...liftStyle(() => taskTokens(props.theme), surfaceLift(hovered, pressed, undefined, "toolbar", input)), flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6 })}>
       <View style={{ width: iconSize, height: iconSize, alignItems: "center", justifyContent: "center" }}>
         {typeof props.icon === "string" ? <Icon name={props.icon} size={iconSize} color={colors.foreground} /> : props.icon}
         {props.slashed ? <SlashMark size={iconSize} color={colors.foreground} gap={colors.surface0} /> : null}
-        <CornerBadge count={props.badge ?? 0} theme={props.theme} style={props.badgeTop ? { top: -4, right: -4 } : { bottom: -4, right: -4 }} testID={props.badgeTestID ?? "tablet-filter-count"} />
       </View>
+      <CornerBadge count={props.badge ?? 0} theme={props.theme} style={props.badgeTop ? { top: badgeInset, right: badgeInset } : { bottom: badgeInset, right: badgeInset }} testID={props.badgeTestID ?? "tablet-filter-count"} />
     </HoverPressable>
   );
 }

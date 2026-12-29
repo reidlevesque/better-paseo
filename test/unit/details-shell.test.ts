@@ -338,7 +338,17 @@ function fakeElement(testID?: string): unknown {
     setAttribute() {}, ownerDocument: doc,
     closest: (selector: string) => {
       if (!web.preview) return null;
-      if (selector === '[data-bcdetailchat]') return { getBoundingClientRect: () => ({ top: 56 }) };
+      if (selector === '[data-bcdetailchat]') return {
+        getBoundingClientRect: () => ({ top: 56 }),
+        closest: (inner: string) => {
+          if (!inner.includes("sidebar-inline")) return null;
+          const left = web.pane!.right - (web.previewWidth || web.pane!.right - web.pane!.left);
+          const width = web.previewWidth || web.pane!.right - web.pane!.left;
+          return {
+            getBoundingClientRect: () => ({ left: left - 12, top: 0, width: width + 28, height: screen.height }),
+          };
+        },
+      };
       if (selector === '[data-bckeyowner]') return column;
       if (selector === '[data-testid="detail-chat"]') return {
         getBoundingClientRect: () => ({ top: 100, left: web.pane!.right - (web.previewWidth || web.pane!.right - web.pane!.left), right: web.pane!.right }),
@@ -725,8 +735,8 @@ describe("form", () => {
     const frame = flat(byTestId(renderer, "details-floating-frame")!.props.style);
     const bottom = Number(frame.bottom);
     const height = Number(value(flat(byTestId(renderer, "details-floating")!.props.style).height));
-    // In card preview the scroller ends at bottom=850 (50px above window bottom), so the panel stays above it with 12px gap.
-    expect(bottom).toBe(preview ? 62 : 12);
+    // The sidebar preview is a popup flush with the sidebar bottom; outside it the floating panel keeps its 12px gap.
+    expect(bottom).toBe(preview ? 0 : 12);
     expect(screen.height - bottom - height).toBe(preview ? 112 : 24);
   });
 
@@ -749,9 +759,23 @@ describe("form", () => {
     expect(flat(byTestId(renderer, "details-stage")!.props.style)).toMatchObject({ left: 1440 - width, width });
     const panelWidth = Math.min(width - 32, 760);
     expect(flat(byTestId(renderer, "details-floating-frame")!.props.style)).toMatchObject({ width: panelWidth, left: (width - panelWidth) / 2 });
-    expect(flat(byTestId(renderer, "details-outside")!.props.style).top).toBe(56);
+    // The sidebar popup dims the whole sidebar surface, padding included, and sits on its bottom edge.
+    expect(flat(byTestId(renderer, "details-outside")!.props.style)).toMatchObject({ left: -12, top: 0, width: width + 28, height: screen.height });
     expect(flat(byTestId(renderer, "details-floating-scrim")!.props.style).backgroundColor).toBe("rgba(0, 0, 0, 0.2)");
+    expect(flat(byTestId(renderer, "details-floating-frame")!.props.style)).toMatchObject({ bottom: 0 });
     expect(keys.press("Backspace").defaultPrevented).toBe(true);
+  });
+
+  it("closes the sidebar popup from its outside catcher", async () => {
+    webDesktop();
+    web.preview = true;
+    web.pane = { left: 1080, right: 1440, contentRight: 1440 };
+    const renderer = render(slot());
+    await act(async () => fake.api.open(AGENT, "a"));
+    layOut(renderer, "details-floating", 220);
+    expect(byTestId(renderer, "details-floating-scrim")).not.toBeNull();
+    act(() => byTestId(renderer, "details-outside")!.props.onPress());
+    expect(fake.api.close).toHaveBeenCalledWith(AGENT);
   });
 
   it.each([420, 460])("uses the release position after a move to %i and accepts the next click before timers run", async (lastY) => {
@@ -1886,6 +1910,7 @@ describe("closing", () => {
     const outside = byTestId(renderer, "details-outside")!;
     expect(flat(byTestId(renderer, "details-stage")!.props.style)).toMatchObject({ left: 240, width: 760 });
     expect(flat(outside.props.style).top).toBe(100);
+    expect(flat(byTestId(renderer, "details-floating-scrim")!.props.style).backgroundColor).toBe("rgba(0, 0, 0, 0.2)");
     expect(byTestId(renderer, "details-layer")!.props.pointerEvents).toBe("box-none");
     act(() => outside.props.onPress());
     expect(fake.api.close).toHaveBeenCalledWith(AGENT);

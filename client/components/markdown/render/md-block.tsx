@@ -15,6 +15,8 @@ import { TurnPhaseChip } from "./turn-phase-chip";
 export interface MdBlockProps {
   /** The block's source; for the streaming tail, already repaired. */
   raw: string;
+  /** The link definitions it uses from other blocks (`blockReferences`). */
+  references?: string;
   /** The tail of a reply that is still streaming. */
   open: boolean;
   first: boolean;
@@ -32,7 +34,7 @@ export interface MdBlockProps {
  * render context, so a block that is finished renders once and then never
  * again while the rest of the reply streams in (plan §3.1 item 3).
  */
-function MdBlockBody({ raw, open, first, leading, openingRuleMargin, replyAction, context, id }: MdBlockProps) {
+function MdBlockBody({ raw, references, open, first, leading, openingRuleMargin, replyAction, context, id }: MdBlockProps) {
   // Debug only: a block rendering again after it rendered as a finished
   // (non-tail) block is the cost this component exists to remove.
   const finishedBefore = useRef(false);
@@ -49,7 +51,7 @@ function MdBlockBody({ raw, open, first, leading, openingRuleMargin, replyAction
   // others, not only Codex).
   const phase = first && context.assistantReply === true ? turnPhaseTag(raw) : null;
   const source = phase ? phase.rest : raw;
-  const tokens = lexBlock(source, open, context.codexDirectives === true);
+  const tokens = lexBlock(source, open, context.directives ?? "none", references);
   // While the block is the open tail, the parts a chunk left alone keep what
   // was drawn for them. A link definition or a footnote changes how text
   // before it reads, so a block holding one is drawn whole every time.
@@ -73,7 +75,7 @@ function MdBlockBody({ raw, open, first, leading, openingRuleMargin, replyAction
     : nodes;
   const position = replyAction ? firstLinePosition(raw, {
     metrics: context.metrics, ruleHeight: Number(hairline(context.tokens.platform).height ?? 1),
-    monoLineHeight: context.tokens.typography.mono.lineHeight, first, codexDirectives: context.codexDirectives,
+    monoLineHeight: context.tokens.typography.mono.lineHeight, first, directives: context.directives,
   }) : null;
   const framed = bleed || position ? <View style={{ position: "relative", marginRight: bleed ? -gutter : undefined }}>
     {content}
@@ -99,6 +101,7 @@ function hasReferences(tokens: readonly Token[], raw: string): boolean {
 function sameBlock(prev: MdBlockProps, next: MdBlockProps): boolean {
   return (
     prev.raw === next.raw &&
+    prev.references === next.references &&
     prev.open === next.open &&
     prev.first === next.first &&
     prev.leading === next.leading &&

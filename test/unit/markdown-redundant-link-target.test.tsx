@@ -9,6 +9,7 @@ vi.mock("@getpaseo/plugin/client/ui", () => ({
   useToast: () => ({ show() {}, error() {} }),
 }));
 vi.mock("@getpaseo/plugin/client", () => ({
+  useWorkspaceLayout: () => ({ open: vi.fn() }),
   useSettings: () => ({ data: undefined }),
   useRpc: () => async () => null,
   usePaseo: () => null,
@@ -151,7 +152,7 @@ describe("redundant parenthesized link destinations", () => {
     expect(linkNodes).toHaveLength(1);
     expect(linkNodes[0]!.props.dataSet).toMatchObject({
       bclink: "",
-      bchtmllink: "",
+      bclinkarrow: "",
       bclinkhref: "file:/tmp/fix-toolbar/index.html",
     });
 
