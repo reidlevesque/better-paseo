@@ -1,12 +1,14 @@
+import { projectlessAgent, requireTaskRead } from "./tasks/access";
+import { sessionHomes } from "./session-home";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PaseoAgentTimelineHandle } from "./paseo-types";
 import type { PluginServerContext, PluginTurnOutcome } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { pluginDataDir } from "./plugin-data";
-import { onHookEvent } from "./hooks";
+import { withWorkspaceApi, workspaceApi } from "./tasks/provider-subagents";
 import { canAutoReadTimeline } from "../shared/auto-read-timeline";
-import { isClaudeErrorReply } from "../shared/error-reply";
+import { antigravityQuota, isClaudeErrorReply } from "../shared/error-reply";
 import { lastTurnsRpc, recordedTurnSchema, turnUsageRpc, turnUsageSchema, type LastTurn, type RecordedTurn, type SessionTurnModel } from "../shared/turn-usage-rpc";
 import { createSessionModelReader, type SessionModelReader } from "./session-turn-models";
 /** A file-name safe agent ID; anything else is neither read nor written. */
@@ -79,11 +81,12 @@ interface TurnItem {
 /** Why a turn stopped short, or undefined when it finished its work. */
 export function turnError(provider: string, outcome: PluginTurnOutcome, timeline: readonly TurnItem[]): string | undefined {
   if (outcome.kind === "failed") return outcome.error?.message?.trim() || undefined;
-  if (outcome.kind !== "completed" || provider !== "claude") return undefined;
+  if (outcome.kind !== "completed" || (provider !== "claude" && provider !== "antigravity")) return undefined;
   const last = timeline.at(-1);
   if (last?.type !== "assistant_message" || typeof last.text !== "string") return undefined;
   const text = last.text.trim();
-  return isClaudeErrorReply(text) ? text : undefined;
+  const failed = provider === "claude" ? isClaudeErrorReply(text) : antigravityQuota(text) !== undefined;
+  return failed ? text : undefined;
 }
 
 /** The host may omit hook timeline items; match the tail to the recorded turn. */
@@ -130,21 +133,21 @@ export function registerTurnUsageServer(
   server: PluginServerContext,
   ledger = createTurnUsageLedger(turnUsageDir()),
   now = () => Date.now(),
-  sessionModels: SessionModelReader = createSessionModelReader(),
+  sessionModels: SessionModelReader = createSessionModelReader(sessionHomes(server)),
 ): void {
   const starts = new Map<string, TurnStartSnapshot>();
   /** Each agent's turn end still being recorded, so `turns.last` and `turns.usage` wait for it. */
   const ending = new Map<string, Promise<void>>();
   const key = (agentId: string, turnId: string) => `${agentId}\n${turnId}`;
 
-  onHookEvent(server, "agent.turn.before", ({ agent, turnId }, context) => {
+  server.addHook("agent.turn.before", async ({ agent, turnId }, context) => {
     if (!turnId) return;
     const entry: TurnStartSnapshot = { at: now() };
     const paseo = context?.paseo;
     if (paseo) {
       entry.ready = (async () => {
         try {
-          const refreshed = await paseo.agents.ref(agent.id).refresh();
+          const refreshed = await withWorkspaceApi(paseo, (api) => api.agents.ref(agent.id).refresh());
           const config = readModelConfig(refreshed?.agent);
           if (config.model !== undefined) entry.model = config.model;
           if (config.thinkingOptionId !== undefined) entry.thinkingOptionId = config.thinkingOptionId;
@@ -157,7 +160,7 @@ export function registerTurnUsageServer(
     if (starts.size > STARTS_KEPT) starts.delete(starts.keys().next().value!);
   });
 
-  onHookEvent(server, "agent.turn.after", (event, context) => {
+  server.addHook("agent.turn.after", async (event, context) => {
     const { agent, turnId, outcome } = event;
     // Paseo 0.14 and 0.15 send the turn's items; 0.16 sends none.
     const timeline = (event as { timeline?: readonly TurnItem[] }).timeline;
@@ -170,9 +173,9 @@ export function registerTurnUsageServer(
       if (startEntry?.ready) await startEntry.ready;
       const startedAt = startEntry?.at;
       let items: readonly TurnItem[] = timeline ?? [];
-      if (agent.provider === "claude" && outcome.kind === "completed" && items.length === 0) {
+      if ((agent.provider === "claude" || agent.provider === "antigravity") && outcome.kind === "completed" && items.length === 0) {
         try {
-          if (paseo) items = await readTurnTail(paseo.agents.ref(agent.id).timeline, turnId);
+          if (paseo) items = await readTurnTail((await workspaceApi(paseo)).agents.ref(agent.id).timeline, turnId);
         } catch {
           // A failed timeline read costs error detection, never the turn record.
         }
@@ -183,7 +186,7 @@ export function registerTurnUsageServer(
       let thinkingOptionId = startEntry?.thinkingOptionId;
       if (outcome.kind === "completed" || model === undefined) {
         try {
-          const refreshed = await paseo?.agents.ref(agent.id).refresh();
+          const refreshed = paseo && await withWorkspaceApi(paseo, (api) => api.agents.ref(agent.id).refresh());
           if (outcome.kind === "completed") {
             const parsed = turnUsageSchema.safeParse(refreshed?.agent.lastUsage);
             if (parsed.success && Object.keys(parsed.data).length) usage = parsed.data;
@@ -214,12 +217,17 @@ export function registerTurnUsageServer(
     return done;
   });
 
-  server.handle(turnUsageRpc, async ({ agentId, since }, { paseo }) => {
+  server.handle(turnUsageRpc, async ({ agentId, since }, context) => {
+    const scoped = requireTaskRead(context);
+    const { paseo } = context;
+    const current = scoped ? await paseo.agents.ref(agentId).refresh() : null;
     await ending.get(agentId);
     const turns = (await ledger.read(agentId)).filter((turn) => since === undefined || turn.endedAt >= since);
     let recovered: SessionTurnModel[] | undefined;
     try {
-      const refreshed = await paseo.agents.ref(agentId).refresh();
+      const refreshed = scoped
+        ? current ?? (await projectlessAgent(paseo, agentId)).source
+        : await withWorkspaceApi(paseo, (api) => api.agents.ref(agentId).refresh());
       if (refreshed?.agent) {
         const read = await sessionModels.read(refreshed.agent, since);
         if (read.length) recovered = read;
@@ -229,10 +237,13 @@ export function registerTurnUsageServer(
     }
     return recovered ? { turns, sessionModels: recovered } : { turns };
   });
-  server.handle(lastTurnsRpc, async ({ agentIds }, { paseo }) => {
+  server.handle(lastTurnsRpc, async ({ agentIds }, context) => {
+    const scoped = requireTaskRead(context);
+    const { paseo } = context;
     const turns = await Promise.all([...new Set(agentIds)].map(async (agentId): Promise<LastTurn | null> => {
       await ending.get(agentId);
       const turns = await ledger.read(agentId);
+      const current = scoped && turns.length ? await paseo.agents.ref(agentId).refresh() : null;
       // Hook reads for an older turn can finish after the newest turn is written.
       let last: RecordedTurn | undefined;
       let lastCosted: RecordedTurn | undefined;
@@ -241,12 +252,17 @@ export function registerTurnUsageServer(
         if (turn.usage?.totalCostUsd !== undefined && (!lastCosted || turn.endedAt >= lastCosted.endedAt)) lastCosted = turn;
       }
       let error = last?.error;
-      if (last && !error && last.usage?.inputTokens === 0 && last.usage.outputTokens === 0) {
+      // Older ACP turns may end on a quota reply after billable work or with no usage at all.
+      const zeroUsage = last?.usage?.inputTokens === 0 && last.usage.outputTokens === 0;
+      if (last && !error && (zeroUsage || last.turnId.startsWith("acp:"))) {
         try {
-          const source = paseo.agents.ref(agentId);
-          const snapshot = await source.refresh();
-          if (snapshot?.agent.provider === "claude" && canAutoReadTimeline(snapshot.agent)) {
-            error = turnError("claude", { kind: "completed" }, await readTurnTail(source.timeline, last.turnId));
+          const extra = scoped && !current ? await projectlessAgent(paseo, agentId) : null;
+          const api = scoped ? extra?.api ?? paseo : await workspaceApi(paseo);
+          const source = api.agents.ref(agentId);
+          const snapshot = scoped ? current ?? extra?.source : await source.refresh();
+          const provider = snapshot?.agent.provider;
+          if (snapshot && (provider === "antigravity" || (provider === "claude" && zeroUsage)) && canAutoReadTimeline(snapshot.agent)) {
+            error = turnError(provider, { kind: "completed" }, await readTurnTail(source.timeline, last.turnId));
           }
         } catch {
           // The recorded timing remains available if the timeline cannot be read.

@@ -28,6 +28,7 @@ vi.mock("@getpaseo/plugin/client/ui", async () => {
     copyText: state.copy, useToast: () => ({ show() {}, error() {} }) };
 });
 vi.mock("@getpaseo/plugin/client", () => ({
+  useWorkspaceLayout: () => ({ open: vi.fn() }),
   useAgent: () => undefined, useWorkspace: () => undefined,
   useRpc: () => () => Promise.resolve(null), usePaseo: () => ({}), useSettings: () => ({ status: "loading" }),
 }));
@@ -444,6 +445,15 @@ describe("other detail callers", () => {
     expect(header().verb).toBe("正在压缩上下文");
     act(() => updateEnhancerPreferences({ language: "en" }));
     expect(header().verb).toBe("Compacting context");
+  });
+  it("draws a compaction row as a bare indicator with no card surface or hover actions", () => {
+    const data = classifyTool({ name: "compaction", status: "completed", detail: { type: "compaction", preTokens: 972610 } });
+    render(<ToolCallout timelineCard data={data} tokens={tokens} />);
+    const header = renderer!.root.findByType(DisclosureHeader).props;
+    expect(header).toMatchObject({ card: false, indicator: true, inert: true, actions: undefined });
+    expect(renderer!.root.findAllByProps({ testID: "timeline-row-actions" })).toHaveLength(0);
+    expect(renderer!.root.findAll((node) => String(node.type) === "View" &&
+      StyleSheet.flatten(node.props.style)?.backgroundColor === tokens.v2.surfaceCode)).toHaveLength(0);
   });
   it("registers a thought and its Copy item", () => {
     render(<ReasoningCard segmentation={{ kind: "prose", body: "Long thought ".repeat(20) }} streaming={false} durationMs={2000}

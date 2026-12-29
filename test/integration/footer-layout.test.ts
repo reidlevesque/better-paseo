@@ -20,12 +20,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, Page } from "playwright-core";
-import { connect, createPrivateDaemon, installDirectoryPlugin, paseo, paseoBin, type Connection, type PrivateDaemon } from "./helpers/real-daemon";
+import { connect, createPrivateDaemon, disabledBuiltinProviders, installDirectoryPlugin, paseo, paseoBin, type Connection, type PrivateDaemon } from "./helpers/real-daemon";
 import { connectPage, launchChrome, serveWebHost, webHostAvailable, webHostVersion } from "./helpers/web-host";
 import { pluginCopy } from "./helpers/plugin-copy";
 
 const PROVIDER = "bp-footer";
-const BUILTIN_PROVIDERS = ["claude", "codex", "copilot", "opencode", "pi", "omp", "antigravity", "grok", "fx", "goose", "hoplite", "muse"];
 const providerDir = path.resolve(__dirname, "footer-provider");
 /** Between the reply footer and the host footer right under it (`HOST_FOOTER_GAP`). */
 const GAP = 4;
@@ -108,7 +107,7 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
     daemon = await createPrivateDaemon({
       config: {
         daemon: { cors: { allowedOrigins: [web.url] }, relay: { enabled: false }, usage: { enabled: false } },
-        agents: { providers: Object.fromEntries(BUILTIN_PROVIDERS.map((id) => [id, { enabled: false }])) },
+        agents: { providers: disabledBuiltinProviders },
       },
       cleanEnv: true,
     });
@@ -119,7 +118,22 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
       values: { enabled: true, mode: "openai" },
     }));
     await daemon.start();
-    await installDirectoryPlugin(daemon, providerDir, PROVIDER);
+    // Give only this suite a second plugin's visible chat footer.
+    const fixture = path.join(daemon.home, "footer-fixture");
+    fs.cpSync(providerDir, fixture, { recursive: true });
+    fs.writeFileSync(path.join(fixture, "index.client.ts"), `
+      import React from "react";
+      import { View } from "react-native";
+      import { useAgent } from "@getpaseo/plugin/client";
+      function Memo({ agentId }) {
+        const title = useAgent(agentId, agent => agent.title);
+        return title === "footer memo" ? React.createElement(View, { testID: "fixture-memo", style: { height: 54 } }) : null;
+      }
+      export default function contribute(client) {
+        return client.addChatFooterItem?.({ id: "memo", Component: Memo });
+      }
+    `);
+    await installDirectoryPlugin(daemon, fixture, PROVIDER);
     plugin = pluginCopy(process.env.BP_FOOTER_PLUGIN_REF);
     await paseo(["plugin", "install", plugin, "--home", daemon.home], 600_000);
     cwd = path.join(daemon.home, "work");
@@ -137,6 +151,7 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
       "reply:expanded sentprompt boundary:expanded-rule", // a folded turn: its rows indent, its closing rule reply does not
       "reply:planned createplan",             // Cursor's CreatePlan think row stays after the reply (#68)
       "reply:pondered think",                 // ordinary thinking after the reply is still dropped
+      ...(atLeast(webHostVersion(), [0, 22, 0]) ? ["reply:before-followup wait:100 followup wait:100 reply:after-followup"] : []),
       "reply:merged ask ask",                 // consecutive rows that remain visible at standard
       "sentprompt boundary:after-tool latesentprompt boundary:`SyncTests`_分割线之间的文字 read:a.txt read:b.txt boundary:newest",
     ];
@@ -149,7 +164,7 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
 
     browser = await launchChrome();
     // Tall enough that the whole conversation is laid out at once.
-    const connected = await connectPage(browser, web.url, daemon.host, { width: 1400, height: 3000 });
+    const connected = await connectPage(browser, web.url, daemon.host, { width: 1400, height: 3600 });
     page = connected.page;
     errors = connected.errors;
     agentUrl = `${web.url}/h/${connected.serverId}/agent/`;
@@ -157,8 +172,8 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
     // Paseo 0.19 asks before it runs a plugin in the app; this checkout's copy is the one under test.
     const toolbars = page.locator('[data-testid="footer-toolbar"]');
     const allow = page.getByText("Allow", { exact: true });
-    await Promise.race([allow.waitFor({ timeout: 60_000 }), toolbars.first().waitFor({ timeout: 60_000 })]).catch(() => {});
-    if (await allow.isVisible()) await allow.click();
+    await Promise.race([allow.first().waitFor({ timeout: 60_000 }), toolbars.first().waitFor({ timeout: 60_000 })]).catch(() => {});
+    for (let i = 0; i < 2 && await allow.first().isVisible(); i++) await allow.first().click();
     await toolbars.nth(5).waitFor({ timeout: 120_000 });
     // Footers settle a layout pass after they mount.
     await page.waitForTimeout(2_000);
@@ -171,6 +186,14 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
     await daemon?.dispose();
     if (plugin) fs.rmSync(plugin, { recursive: true, force: true });
   }, 120_000);
+
+  it.skipIf(!atLeast(webHostVersion(), [0, 22, 0]))("separates a second prompt within one runtime turn", async () => {
+    const first = await placement(page, "before-followup");
+    const next = await placement(page, "after-followup");
+    expect(first.plugin!.bottom).toBeLessThan(next.reply!.top);
+    expect(Math.abs(first.host!.top - first.plugin!.bottom - GAP)).toBeLessThanOrEqual(TOLERANCE);
+    expect(first.correction).toBe("0");
+  });
 
   it.each([
     { reply: "carded", why: "a prompt next, under the work card" },
@@ -294,7 +317,8 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
       const [first, second] = rows.filter((row) => row.text.includes("Which layer?"));
       return Math.round(second!.box.top - first!.box.bottom);
     });
-    expect(gap).toBe(4);
+    // Projected calls join the native tool sequence in Paseo 0.23.
+    expect(gap).toBe(atLeast(webHostVersion(), [0, 23, 0]) ? 0 : 4);
   });
 
   it("keeps the footer tight when a resolved Codex question repeats after the reply", async () => {
@@ -314,6 +338,27 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
     expect(at.host!.top - at.plugin!.bottom).toBeCloseTo(GAP, 0);
     expect(Number(at.correction)).toBe(0);
     await expect.poll(() => page.getByText("Proceed?", { exact: true }).count()).toBe(1);
+    await page.getByText("Proceed?", { exact: true }).click();
+    const options = page.getByTestId("user-question-option");
+    await expect.poll(() => options.allTextContents()).toEqual(["Yes", "No"]);
+    expect(await options.first().getByTestId("question-selected-mark").isVisible()).toBe(true);
+    expect(await options.last().getByTestId("question-selected-mark").count()).toBe(0);
+  });
+
+  it.skipIf(!atLeast(webHostVersion(), [0, 20, 3]))("measures to another plugin's chat footer before the host controls", async () => {
+    const agent = await connection.api.agents.create({ config: { provider: `${PROVIDER}/footer` }, cwd,
+      title: "footer memo", prompt: "reply:memo-ready" });
+    await settle(agent.id);
+    await page.goto(agentUrl + agent.id);
+    const memo = page.getByTestId("fixture-memo");
+    await memo.waitFor();
+    await page.getByTestId("footer-toolbar").first().waitFor();
+    await page.waitForTimeout(2_000);
+    const at = await placement(page, "memo-ready");
+    const box = await memo.boundingBox();
+    expect(box!.y - at.plugin!.bottom).toBeCloseTo(GAP, 0);
+    expect(at.host!.top).toBeGreaterThanOrEqual(box!.y + box!.height);
+    expect(at.correction).toBe("0");
   });
 
   it("raises no page errors", () => {

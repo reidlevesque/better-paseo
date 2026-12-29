@@ -214,6 +214,8 @@ export interface TaskChild {
   /** The child's lane and timing, for its row's start and timer as the card footer draws them. */
   lane?: LaneId;
   timing?: TaskTiming;
+  /** Provider subagent archived on the board (plugin mark, not a daemon archive). */
+  archived?: "agent";
   /** The child is idle but its own subtasks or awaited work still run (`TaskCard.waitingOnSubtasks`). */
   waitingOnSubtasks?: boolean;
   /**
@@ -313,8 +315,12 @@ export interface TaskHost {
   /** Paseo's server id for the host. */
   id: string;
   label: string;
-  /** The board's own host: its plugin server keeps the marks, stops and titles. */
+  /** Whether this is the host that opened the board. */
   local: boolean;
+  /** The borrowed host's workspace.write permission. Pre-account hosts omit it. */
+  writable?: boolean;
+  /** The target installation reports whether it can acknowledge agent attention. */
+  pluginRead?: boolean;
   /** False while the host is not connected: its cards stay as last read. */
   online: boolean;
   activeConnection?: TaskHostConnection;
@@ -338,18 +344,14 @@ export interface TaskHostBadge {
   display: "name" | "icon" | "hidden";
 }
 
-/**
- * Another host's card on the all-hosts board. Stop, read marks, renames
- * and titles go through this plugin's server, which only knows its
- * own host: such a card offers none of them.
- */
+/** Whether this task belongs to another host on the board. */
 export function remoteCard(card: { host?: TaskHost }): boolean {
   return card.host !== undefined && !card.host.local;
 }
 
 /** A provider child ID is local to its parent and may be reused on retry. */
 export function readKey(card: TaskCard): string {
-  return card.subagent ? subagentReadKey(card.parent!.id, { id: card.id, updatedAt: card.timing.updatedAt }) : card.id;
+  return card.subagent ? subagentReadKey(card.parent!.id, { id: card.id, updatedAt: card.timing.updatedAt }) : taskKey(card);
 }
 
 export function canFocusHost(card: TaskCard): card is TaskCard & { host: TaskHost } {
@@ -452,15 +454,18 @@ export function archiveOnHost(card: Pick<TaskCard, "id" | "host">, archive: ((ag
  * Its tab opens in Paseo. An archived task does not: a plugin's `openAgent`
  * cannot pin the tab (Paseo 0.12), so the workspace drops it as soon as it
  * opens and shows another of its tabs instead. Unarchive first.
+ * A provider subagent has no tab of its own: it always opens its live parent's tab.
  */
-export function opensInPaseo(card: { archived?: "agent" | "workspace" }): boolean {
-  return card.archived !== "agent";
+export function opensInPaseo(card: { archived?: "agent" | "workspace"; subagent?: unknown }): boolean {
+  return card.archived !== "agent" || Boolean(card.subagent);
 }
 
-/** A finished Paseo task can be archived from review or done. */
-export function archivable(card: Pick<TaskCard, "lane" | "archived" | "subagent">): boolean {
-  return !card.subagent && !card.archived && (card.lane === "review" || card.lane === "done");
+/** A finished task (or local provider subagent) can be archived from review or done. */
+export function archivable(card: Pick<TaskCard, "lane" | "archived" | "subagent" | "host">): boolean {
+  if (card.subagent && remoteCard(card)) return false;
+  return !card.archived && (card.lane === "review" || card.lane === "done");
 }
+
 
 /** Its parent's tab opens in Paseo: an archived parent's would not, for the same reason. */
 export function parentOpensInPaseo(card: { parent: TaskParentRef | null }): boolean {

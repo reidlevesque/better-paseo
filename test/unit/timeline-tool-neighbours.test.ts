@@ -1,6 +1,8 @@
 import React from "react";
 import { describe, expect, it, vi } from "vitest";
-import type { ToolCallView } from "../../client/tools/classify";
+import { readUserQuestions } from "../../client/tools/user-questions";
+import { readCodexAsyncQuestions } from "../../client/tools/codex-questions";
+import { classifyTool, type ToolCallView } from "../../client/tools/classify";
 import { hostStacksRows, noteRowGap, resetHostRowGap } from "../../client/host-row-gap";
 import {
   hasEntryAfter, nextEntryIsRow, registerTimelineEntry, setCallProgressListenerForTests, useHasEntryAfter, useNextEntryIsRow, useTimelineEntry, useTimelineToolGroup, valueRichness, type ViewBox,
@@ -41,6 +43,8 @@ interface ToolRow {
   box?: ViewBox;
   measure?: () => ViewBox;
   output?: string;
+  question?: string;
+  questionData?: Record<string, unknown>;
 }
 
 async function mountTools(agentId: string, rows: ToolRow[]) {
@@ -51,7 +55,10 @@ async function mountTools(agentId: string, rows: ToolRow[]) {
     const view = React.useMemo(() => ({
       current: measure ? { getBoundingClientRect: measure } : box && { getBoundingClientRect: () => box },
     }), [box, measure]);
-    const tool = React.useMemo<ToolCallView>(() => ({
+    const tool = React.useMemo<ToolCallView>(() => row.question ? classifyTool({
+      name: "request_user_input_async", callId: row.callId, status: "completed",
+      detail: { type: "plain_text", text: row.question }, questionData: row.questionData ?? readCodexAsyncQuestions(row.question),
+    }) : ({
       id: row.callId, callId: row.callId, title: row.callId, tool: row.path ? "read" : "shell",
       filePath: row.path, status: row.settled ? "completed" : "running", output: row.output,
     }), [row]);
@@ -595,4 +602,111 @@ describe("valueRichness monotonicity and graph safety", () => {
     const grown5000 = { status: "running", items: Array.from({ length: 5_000 }, (_, i) => (i === 4_999 ? "much-longer-final-result" : "x")) };
     expect(valueRichness(grown5000)).toBeGreaterThan(valueRichness(base5000));
   });
+});
+
+it("reunites a Codex question with its later answer even when history mounts in reverse", async () => {
+  const ask = { key: "ask", callId: "q", at: 10, question: "Scope?\nBoth, Local, None" };
+  const answer = { key: "answer", callId: "q", at: 20, question: "Scope?\nLocal" };
+  const { snapshots, update, unmount } = await mountTools("question-history", [answer, ask]);
+  try {
+    const visible = () => [...snapshots.values()].flatMap((snapshot) => snapshot.group ?? []);
+    expect(visible()).toHaveLength(1);
+    expect(readUserQuestions(visible()[0]!)?.questions).toMatchObject([{
+      options: [{ label: "Both" }, { label: "Local" }, { label: "None" }], selected: ["Local"], answer: "Local",
+    }]);
+    await act(async () => update([ask, { ...answer, question: "Scope?\nA much longer custom answer" }]));
+    expect(visible()).toHaveLength(1);
+    expect(readUserQuestions(visible()[0]!)?.questions[0]).toMatchObject({
+      answer: "A much longer custom answer", selected: [], options: [{ label: "Both" }, { label: "Local" }, { label: "None" }],
+    });
+  } finally {
+    await act(async () => unmount());
+  }
+});
+
+it("uses structured Codex answers instead of inferring labels from comma-separated text", async () => {
+  const questions = [{ id: "0", question: "Pick?", options: ["Red, Blue", "Green"] }];
+  const { snapshots, unmount } = await mountTools("structured-history", [
+    { key: "ask", callId: "q", at: 10, question: "Pick?\nRed, Blue, Green", questionData: { questions, status: "pending" } },
+    { key: "answer", callId: "q", at: 20, question: "Pick?\nRed, Blue",
+      questionData: { questions, status: "answered", answers: { "0": ["Red, Blue"] } } },
+  ]);
+  try {
+    expect(snapshots.get("answer")?.group).toBeNull();
+    expect(readUserQuestions(snapshots.get("ask")!.group![0]!)?.questions[0]).toMatchObject({
+      options: [{ label: "Red, Blue" }, { label: "Green" }], selected: ["Red, Blue"],
+    });
+  } finally {
+    await act(async () => unmount());
+  }
+});
+
+it("clears anythingBelow when a newer-timestamped parallel tool row sits physically above the last tool row (#159)", async () => {
+  const { snapshots, unmount } = await mountTools("parallel-timestamp-inversion", [
+    // Earlier row physically (top: 100), but got a later timestamp (at: 300) from a tool update.
+    { key: "upper", callId: "call-upper", at: 300, box: { left: 0, top: 100, width: 500, height: 40 } },
+    // Physically last row (top: 200), but pinned an earlier arrival timestamp (at: 200).
+    { key: "lower", callId: "call-lower", at: 200, box: { left: 0, top: 200, width: 500, height: 40 } },
+  ]);
+  try {
+    expect(snapshots.get("lower")?.anythingBelow).toBe(false);
+  } finally {
+    await act(async () => unmount());
+  }
+});
+
+it("still clears anythingBelow when both inverted rows are settled and a historical row prepends later, while keeping true for an unmounted newer settled row (I1)", async () => {
+  const { snapshots, update, unmount } = await mountTools("settled-timestamp-inversion", [
+    { key: "upper", callId: "call-upper", settled: true, at: 300, box: { left: 0, top: 100, width: 500, height: 40 } },
+    { key: "lower", callId: "call-lower", settled: true, at: 200, box: { left: 0, top: 200, width: 500, height: 40 } },
+  ]);
+  try {
+    expect(snapshots.get("lower")?.anythingBelow).toBe(false);
+    // Mounting an older historical row later moves maxSequence away from `lower`,
+    // yet `lower` is still physically last and must keep anythingBelow = false.
+    await act(async () => update([
+      { key: "history", callId: "call-history", settled: true, at: 100, box: { left: 0, top: 0, width: 500, height: 40 } },
+      { key: "upper", callId: "call-upper", settled: true, at: 300, box: { left: 0, top: 100, width: 500, height: 40 } },
+      { key: "lower", callId: "call-lower", settled: true, at: 200, box: { left: 0, top: 200, width: 500, height: 40 } },
+    ]));
+    expect(snapshots.get("lower")?.anythingBelow).toBe(false);
+    expect(snapshots.get("history")?.anythingBelow).toBe(true);
+    // When the newer settled row unmounts (virtualized scroll), newestSettled still preserves anythingBelow.
+    await act(async () => update([
+      { key: "lower", callId: "call-lower", settled: true, at: 200, box: { left: 0, top: 200, width: 500, height: 40 } },
+    ]));
+    expect(snapshots.get("lower")?.anythingBelow).toBe(true);
+  } finally {
+    await act(async () => unmount());
+  }
+});
+
+it("clears anythingBelow even when settled inverted rows mount in reverse order (lower before upper, no DOM) (I1)", async () => {
+  const { snapshots, unmount } = await mountTools("settled-reverse-mount-inversion", [
+    // Mounts first (seq 1) with older timestamp (200) at physical bottom (top 200).
+    { key: "lower", callId: "call-lower", settled: true, at: 200, box: { left: 0, top: 200, width: 500, height: 40 } },
+    // Mounts second (seq 2) with newer timestamp (300) physically above (top 100).
+    { key: "upper", callId: "call-upper", settled: true, at: 300, box: { left: 0, top: 100, width: 500, height: 40 } },
+  ]);
+  try {
+    expect(snapshots.get("lower")?.anythingBelow).toBe(false);
+  } finally {
+    await act(async () => unmount());
+  }
+});
+
+it("stays linear when rebuilding 128 measured tool rows (I3)", async () => {
+  const items = Array.from({ length: 128 }, (_, index) => ({
+    key: `perf-${index}`, callId: `perf-${index}`, at: 100 + index,
+    box: { left: 0, top: index * 48, width: 500, height: 40 },
+  }));
+  const t0 = performance.now();
+  const { snapshots, unmount } = await mountTools("measured-128-linear", items);
+  try {
+    expect(performance.now() - t0).toBeLessThan(1500);
+    expect(snapshots.get("perf-0")?.anythingBelow).toBe(true);
+    expect(snapshots.get("perf-127")?.anythingBelow).toBe(false);
+  } finally {
+    await act(async () => unmount());
+  }
 });

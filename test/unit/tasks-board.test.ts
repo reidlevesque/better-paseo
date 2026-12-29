@@ -44,7 +44,7 @@ import { BOARD_STRINGS } from "../../client/tasks/board/strings";
 import { hostLanguage, resetTasksLanguage, resolveTasksLanguage } from "../../client/tasks/i18n";
 import { resetEnhancerPreferences, updateEnhancerPreferences } from "../../client/preferences";
 import { sampleCards } from "../../client/tasks/sample-cards";
-import { ACTIVE_LANE_ORDER, EMPTY_FILTERS, LANE_ORDER, openOnHost, type LaneId, type LaneModel, type TaskCard } from "../../client/tasks/model";
+import { ACTIVE_LANE_ORDER, EMPTY_FILTERS, LANE_ORDER, openOnHost, taskKey, type LaneId, type LaneModel, type TaskCard } from "../../client/tasks/model";
 import { filterLanes, type TasksHandle } from "../../client/tasks/data";
 
 const defaults = { hideSubtasks: false, doneWindow: "24h" as const };
@@ -136,6 +136,19 @@ describe("title refresh", () => {
     expect(released).toBe(next);
     expect(released[lane].cards[0]).toBe(updated);
     expect(released[lane].cards[1]).toBe(first);
+  });
+
+  it.each(LANE_ORDER)("isolates a remote reveal from the same local id (%s)", (lane) => {
+    const lanes = handle().lanes;
+    const local = { ...lanes.done.cards[0]!, lane, title: "Local" };
+    const remote = { ...local, title: "Remote", host: { id: "other", label: "Other", online: true, local: false } };
+    const last = { ...lanes, [lane]: { ...lanes[lane], cards: [local, remote] } };
+    const changed = { ...local, title: "Changed locally" };
+    const next = { ...lanes, [lane]: { ...lanes[lane], cards: [{ ...remote, title: "Generated" }, changed] } };
+    const held = holdRevealingTitles(last, next, new Set([taskKey(remote)]));
+    expect(held[lane].cards[0]).toBe(changed);
+    expect(held[lane].cards[1]).toBe(remote);
+    expect(holdRevealingTitles(held, next, new Set())).toBe(next);
   });
 
   it("does not defer a status update or a move to another lane", () => {
@@ -602,6 +615,18 @@ describe("filter options", () => {
     expect(activeChips(one, defaults, buildFilterOptions(tasks, one), BOARD_STRINGS.zh).map((chip) => chip.value)).toEqual(["web / feat/nav"]);
   });
 
+  it("selects projectless workspaces separately from stale workspace filters", () => {
+    const tasks = { ...handle(), workspaces: [
+      { id: "wks_a", name: "Notes", projectId: null, projectName: "No project", folder: "notes" },
+      { id: "wks_b", name: "Review", projectId: null, projectName: "No project", folder: "review" },
+    ] };
+    const params = { ...EMPTY_PARAMS, workspaceIds: ["wks_gone"] };
+    const options = buildFilterOptions(tasks, params);
+    const projects = projectOptions(options);
+    expect(projects.map(({ label }) => label)).toEqual(["No project"]);
+    expect(toggleProject(params, projects[0]!).workspaceIds).toEqual(["wks_gone", "wks_a", "wks_b"]);
+  });
+
   it("picks a project as all of its workspaces", () => {
     const tasks = {
       ...handle(),
@@ -1012,10 +1037,13 @@ describe("tasks language", () => {
   it("maps the host's language setting to zh or en", () => {
     expect(hostLanguage("zh-CN", "en-US")).toBe("zh");
     expect(hostLanguage("en", "zh-CN")).toBe("en");
-    // Every other host language falls back to English, whatever the device says.
-    for (const other of ["ar", "es", "fr", "ja", "ko", "pt-BR", "ru", 42]) expect(hostLanguage(other, "zh-CN")).toBe("en");
-    // "system" (or no setting) follows the device locale.
-    expect(hostLanguage("system", "zh-TW")).toBe("zh");
+    expect(hostLanguage("ja", "zh-CN")).toBe("ja");
+    expect(hostLanguage("ko", "zh-CN")).toBe("ko");
+    // Unenabled host languages fall back to English, whatever the device says.
+    for (const other of ["ar", "es", "fr", "pt-BR", "ru", 42]) expect(hostLanguage(other, "zh-CN")).toBe("en");
+    // "system" (or no setting) follows Paseo's device locale resolution rules.
+    expect(hostLanguage("system", "zh-TW")).toBe("en");
+    expect(hostLanguage("system", ["zh-Hant-TW", "zh-CN"])).toBe("zh");
     expect(hostLanguage("system", "zh_Hans")).toBe("zh");
     expect(hostLanguage("system", "en-GB")).toBe("en");
     expect(hostLanguage(undefined, "zh")).toBe("zh");
@@ -1033,6 +1061,8 @@ describe("tasks language", () => {
     hostSettings(JSON.stringify({ theme: "dark", language: "zh-CN" }));
     expect(resolveTasksLanguage()).toBe("zh");
     hostSettings(JSON.stringify({ language: "ja" }));
+    expect(resolveTasksLanguage()).toBe("ja");
+    hostSettings(JSON.stringify({ language: "fr" }));
     expect(resolveTasksLanguage()).toBe("en");
   });
 

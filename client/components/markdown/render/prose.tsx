@@ -254,11 +254,9 @@ function IOSProse(props: Props) {
   // Ordinary prose carries no clipboard controllers, effects, or path-context subscriptions.
   const nativeNode = source.links.some((link) => link.kind !== "url")
     ? <IOSProseWithPaths component={NativeProse} nativeProps={nativeProps} source={source} context={context} />
-    : <NativeProse {...nativeProps} onLinkPress={({ nativeEvent }: LinkEvent) => {
-      selection?.cancel();
-      const link = source.links[linkIndex(nativeEvent.url)];
-      if (link?.kind === "url") openLink(link.target);
-    }} />;
+    : source.links.length > 0
+      ? <IOSProseWithWebLinks component={NativeProse} nativeProps={nativeProps} source={source} />
+      : <NativeProse {...nativeProps} onLinkPress={() => selection?.cancel()} />;
   return <NativeProseBoundary fallback={() => renderFallbackProse(props, Boolean(selection?.selected))}>{nativeNode}</NativeProseBoundary>;
 }
 
@@ -266,6 +264,32 @@ interface LinkEvent { nativeEvent: { url: string } }
 function linkIndex(url: string): number {
   const match = /^bc-prose:\/\/(?:path\/)?(\d+)$/.exec(url);
   return match ? Number(match[1]) : -1;
+}
+
+/**
+ * A hold on a web link copies its address, as `WebLink` does off the native
+ * view. With `enableLinkPreview` off the native view withholds the system
+ * link menu and reports the hold here instead, so a view without this
+ * handler does nothing on a hold.
+ */
+function copyHeldLink(source: NativeProseSource, copy: ReturnType<typeof useCopy>["copy"]) {
+  return ({ nativeEvent }: LinkEvent) => {
+    const link = source.links[linkIndex(nativeEvent.url)];
+    if (link?.kind === "url") void copy(link.target, { feedback: "toast", label: "Copy link" });
+  };
+}
+
+/** Web links only: the clipboard, and none of the path subscriptions. */
+function IOSProseWithWebLinks({ component: Component, nativeProps, source }: {
+  component: ElementType; nativeProps: Record<string, unknown>; source: NativeProseSource;
+}) {
+  const selection = useContext(BlockSelectionContext);
+  const { copy } = useCopy();
+  return <Component {...nativeProps} onLinkPress={({ nativeEvent }: LinkEvent) => {
+    selection?.cancel();
+    const link = source.links[linkIndex(nativeEvent.url)];
+    if (link?.kind === "url") openLink(link.target);
+  }} onLinkLongPress={copyHeldLink(source, copy)} />;
 }
 
 function IOSProseWithPaths({ component: Component, nativeProps, source, context }: {
@@ -284,13 +308,14 @@ function IOSProseWithPaths({ component: Component, nativeProps, source, context 
     const absolutePath = link.kind === "file" ? resolveLocalLink(link.target, paths.cwd) : formatPath(link.target, paths).absolutePath;
     // A text file, linked or in code, opens in the details panel.
     const copyLabel = () => void copy(link.copyLabel ?? link.target, { feedback: "toast" });
-    if (preview?.(absolutePath, copyLabel)) return;
+    if (preview?.(absolutePath, copyLabel, undefined, { anchor: link.anchor })) return;
     // Another machine's path: the path is what a press copies, as where nothing opens it.
     if (paths.foreign) return void copy(absolutePath, { feedback: "toast", label: "Copy path" });
+    if (link.anchor && paths.openSection) return paths.openSection(absolutePath, link.anchor);
     const reveal = context.onRevealPath ?? paths.reveal;
     if (capabilities.touch && !capabilities.hover) return copyLabel();
     if (!reveal) {
       void copy(absolutePath, { feedback: "toast", label: "Copy path" });
     } else reveal(absolutePath, copyLabel);
-  }} />;
+  }} onLinkLongPress={copyHeldLink(source, copy)} />;
 }

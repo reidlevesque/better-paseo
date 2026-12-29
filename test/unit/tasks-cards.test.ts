@@ -58,12 +58,15 @@ const folder = vi.hoisted(() => ({
   paseo: {},
 }));
 const workspace = vi.hoisted(() => ({ useLayout: undefined as ReturnType<typeof vi.fn> | undefined }));
-vi.mock("@getpaseo/plugin/client", async (original) => ({
-  get useWorkspaceLayout() { return workspace.useLayout; },
-  ...await original<object>(),
-  useRpc: () => folder.reveal,
-  usePaseo: () => folder.paseo,
-}));
+vi.mock("@getpaseo/plugin/client", async (original) => {
+  const { useWorkspaceLayout } = await import("./helpers/sample-layout");
+  return {
+    ...await original<object>(),
+    get useWorkspaceLayout() { return workspace.useLayout ?? useWorkspaceLayout; },
+    useRpc: () => folder.reveal,
+    usePaseo: () => folder.paseo,
+  };
+});
 
 // A test can stand in for a desktop's fine pointer, which hovers.
 const pointer = vi.hoisted(() => ({ hover: false }));
@@ -83,6 +86,7 @@ vi.mock("@getpaseo/plugin/client/ui", async () => {
   const react = await import("react");
   const rn = await import("./helpers/rn-mock");
   return {
+    ProviderIcon: "ProviderIcon",
     Icon: (props: Record<string, unknown>) => react.createElement("Icon", props),
     Modal: Object.assign(
       (props: Record<string, unknown> & { children?: React.ReactNode }) => props.open ? react.createElement("Modal", props, props.children) : null,
@@ -2603,12 +2607,18 @@ describe("TaskCardView host pill (all-hosts board)", () => {
     expect(hostByTestId(hostByTestId(tree.root, "task-card-meta"), "task-card-host")).toBeDefined();
   });
 
-  it("drops Stop and Mark read from another host's card, and keeps them on the own host's", async () => {
+  it("only offers a remote Stop callback on another host and keeps Mark read local", async () => {
     const running = { ...sample("sample-running"), stoppable: true };
     const own = await render(cardElement({ ...running, host: OWN }, { onStop: () => {} }));
     expect(own.root.findAll((node) => node.props.testID === "task-card-stop")).not.toHaveLength(0);
     const remote = await render(cardElement({ ...running, host: STUDIO }, { onStop: () => {} }));
     expect(remote.root.findAll((node) => node.props.testID === "task-card-stop")).toHaveLength(0);
+    const onRemoteStop = vi.fn();
+    const target = { ...running, host: STUDIO };
+    const writable = await render(cardElement(target, { onRemoteStop }));
+    const stop = hostByTestId(writable.root, "task-card-stop");
+    act(() => stop.find((node) => typeof node.props.onPress === "function").props.onPress());
+    expect(onRemoteStop).toHaveBeenCalledWith(target, expect.objectContaining({ withChildren: false }));
     const unread = { ...sample("sample-unread"), readable: true };
     const ownRead = await render(cardElement({ ...unread, host: OWN }, { onRead: () => {} }));
     expect(ownRead.root.findAll((node) => node.props.testID === "task-card-read")).not.toHaveLength(0);
@@ -2616,13 +2626,18 @@ describe("TaskCardView host pill (all-hosts board)", () => {
     expect(remoteRead.root.findAll((node) => node.props.testID === "task-card-read")).toHaveLength(0);
   });
 
-  it("leaves renames, titles and marks out of another host's menu", () => {
+  it("offers only supported actions on writable remote cards without plugin RPC", () => {
     const all = { copy() {}, children: 0, open() {}, rename() {}, autoTitle() {}, archive() {}, unarchive() {}, read() {}, unread() {}, stop() {} };
     const keys = (card: TaskCard) => cardMenuSections(card, cardStrings("en"), all).flatMap((section) => section.items.map((item) => item.key));
     const card = sampleCards(NOW)[0]!;
     expect(keys({ ...card, host: OWN })).toEqual(expect.arrayContaining(["rename", "auto-title", "archive", "unarchive", "read", "stop"]));
-    const remote = keys({ ...card, host: STUDIO });
-    for (const key of ["rename", "auto-title", "read", "unread", "stop"]) expect(remote).not.toContain(key);
+    const remote = keys({ ...card, host: STUDIO, stoppable: true });
+    expect(remote).toContain("stop");
+    for (const key of ["rename", "auto-title", "read", "unread"]) expect(remote).not.toContain(key);
+    for (const host of [{ ...STUDIO, online: false }, { ...STUDIO, writable: false }]) {
+      const restricted = keys({ ...card, host, stoppable: true });
+      for (const key of ["stop", "archive", "unarchive", "rename", "auto-title", "read", "unread"]) expect(restricted).not.toContain(key);
+    }
     // Archive, Unarchive and Open go through the host's own daemon.
     expect(remote).toEqual(expect.arrayContaining(["open", "archive", "unarchive"]));
   });
@@ -2710,7 +2725,7 @@ describe("TaskCardView actions", () => {
     const tree = await render(cardElement(done, { onOpen: vi.fn(), onArchive }));
     expect(texts(hostByTestId(tree.root, "task-card-control-row"))).toEqual(["归档", "打开"]);
     expect(icons(hostByTestId(tree.root, "task-card-archive"))).toEqual(["Archive"]);
-    // A yellow outline and label with no fill; Open stays a plain outline.
+    // A yellow outline and label with no fill; Open uses the neutral outline.
     const yellow = taskTokens(LIGHT).card;
     expect(flat(hostByTestId(tree.root, "task-card-archive").props.style)).toMatchObject({ backgroundColor: "transparent", borderColor: yellow.archiveBorder });
     expect(hostByTestId(tree.root, "task-card-archive").findAll((node) => (node.type as unknown) === "Text")[0]!.props.style.color).toBe(yellow.archiveText);
@@ -2719,14 +2734,14 @@ describe("TaskCardView actions", () => {
       expect(contrastRatio(card.archiveText, card.background)).toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(card.archiveText, card.archiveHover)).toBeGreaterThanOrEqual(4.5);
     }
-    expect(flat(hostByTestId(tree.root, "task-card-open-tab").props.style).backgroundColor).toBe("transparent");
+    expect(flat(hostByTestId(tree.root, "task-card-open-tab").props.style)).toMatchObject({ backgroundColor: "transparent", borderColor: taskTokens(LIGHT).borderStrong });
     hostByTestId(tree.root, "task-card-archive").props.onPress();
     expect(onArchive).toHaveBeenCalledWith("sample-done");
 
     await act(async () => tree.update(cardElement(done, { compact: true, onOpen: vi.fn(), onArchive })));
     expect(texts(hostByTestId(tree.root, "task-card-actions"))).toEqual(["归档", "打开"]);
     expect(flat(hostByTestId(tree.root, "task-card-archive").props.style).flexGrow).toBe(0);
-    expect(flat(hostByTestId(tree.root, "task-card-open-tab").props.style).flexGrow).toBe(1);
+    expect(flat(hostByTestId(tree.root, "task-card-open-tab").props.style)).toMatchObject({ flexGrow: 1, borderColor: taskTokens(LIGHT).borderStrong });
 
     // Not for a task still in another lane, nor one already archived.
     await act(async () => tree.update(cardElement(sample("sample-running"), { onArchive })));
@@ -2770,8 +2785,30 @@ describe("TaskCardView actions", () => {
     expect(tree.root.findAll((node) => node.props.testID === "task-card-unread")).toHaveLength(0);
     await act(async () => tree.update(cardElement({ ...done, lane: "archived", status: "archived", archived: "agent" }, { onUnread })));
     expect(tree.root.findAll((node) => node.props.testID === "task-card-unread")).toHaveLength(0);
-    await act(async () => tree.update(cardElement({ ...done, subagent: { subtitle: "Explore" } }, { onUnread })));
-    expect(tree.root.findAll((node) => node.props.testID === "task-card-unread")).toHaveLength(0);
+    // A local provider subagent in done also offers Keep unread, Archive, and Open parent.
+    const doneSub: TaskCard = { ...done, subagent: { subtitle: "Explore" }, parent: { id: "parent", title: "Parent", missing: false, archived: false } };
+    const onSubagentArchive = vi.fn();
+    const onOpenParent = vi.fn();
+    await act(async () => tree.update(cardElement(doneSub, { onUnread, onSubagentArchive, onOpen: onOpenParent })));
+    expect(texts(hostByTestId(tree.root, "task-card-control-row"))).toEqual(["保持未读", "归档", "打开父任务"]);
+    hostByTestId(tree.root, "task-card-unread").props.onPress();
+    expect(onUnread).toHaveBeenLastCalledWith(doneSub);
+    hostByTestId(tree.root, "task-card-archive").props.onPress();
+    expect(onSubagentArchive).toHaveBeenCalledWith(doneSub);
+    // Phone action bar on a done provider subagent.
+    await act(async () => tree.update(cardElement(doneSub, { compact: true, onUnread, onSubagentArchive, onOpen: onOpenParent })));
+    expect(texts(hostByTestId(tree.root, "task-card-actions"))).toEqual(["保持未读", "归档", "打开父任务"]);
+    // An archived provider subagent offers Unarchive and Open parent.
+    const archivedSub: TaskCard = { ...doneSub, lane: "archived", status: "archived", archived: "agent" };
+    const onSubagentUnarchive = vi.fn();
+    await act(async () => tree.update(cardElement(archivedSub, { onUnread, onSubagentArchive, onSubagentUnarchive, onOpen: onOpenParent })));
+    expect(texts(hostByTestId(tree.root, "task-card-control-row"))).toEqual(["取消归档", "打开父任务"]);
+    hostByTestId(tree.root, "task-card-unarchive").props.onPress();
+    expect(onSubagentUnarchive).toHaveBeenCalledWith(archivedSub);
+    // A remote provider subagent offers neither Keep unread nor Archive/Unarchive.
+    const remoteHost = { id: "studio", label: "Studio", local: false, online: true };
+    await act(async () => tree.update(cardElement({ ...doneSub, host: remoteHost }, { onUnread, onSubagentArchive, onOpen: onOpenParent })));
+    expect(texts(hostByTestId(tree.root, "task-card-control-row"))).toEqual(["打开父任务"]);
   });
 
   it("puts Unarchive where Open was on an archived task, spinning while it runs", async () => {
@@ -4266,8 +4303,13 @@ describe("TaskDetailCards", () => {
 
     await act(async () => tree.update(details(sample("sample-running"), { onOpen: vi.fn(), markUnread })));
     expect(tree.root.findAll((node) => node.props.testID === "detail-unread")).toHaveLength(0);
-    await act(async () => tree.update(details({ ...done, subagent: { subtitle: "Explore" } }, { markUnread })));
-    expect(tree.root.findAll((node) => node.props.testID === "detail-unread")).toHaveLength(0);
+    // A local provider subagent in done also offers Keep unread in details.
+    const doneSub: TaskCard = { ...done, subagent: { subtitle: "Explore" }, parent: { id: "parent", title: "Parent", missing: false, archived: false } };
+    await act(async () => tree.update(details(doneSub, { onOpen: vi.fn(), archive, markUnread })));
+    expect(texts(hostByTestId(tree.root, "detail-unread"))).toEqual(["保持未读"]);
+    expect(texts(hostByTestId(tree.root, "detail-archive"))).toEqual(["归档"]);
+    await act(async () => hostByTestId(tree.root, "detail-unread").props.onPress());
+    expect(markUnread.press).toHaveBeenLastCalledWith(doneSub);
   });
 
   it("offers Unarchive in the header of an archived task, not of an archived workspace's", async () => {
@@ -5427,9 +5469,6 @@ describe("TaskDetailCards", () => {
       await act(async () => desk.update(bar(base, false)));
       expect(hint()).toBeUndefined();
       expect(useLayout).not.toHaveBeenCalled();
-      workspace.useLayout = undefined;
-      await act(async () => desk.update(bar(base)));
-      expect(hint()).toBe("已打开");
     } finally {
       workspace.useLayout = undefined;
       vi.unstubAllGlobals();
@@ -5509,16 +5548,24 @@ describe("TaskDetailCards", () => {
     expect(onOpen).toHaveBeenLastCalledWith(parentId);
   });
 
-  it("hides Archive from a failed provider subagent's details", async () => {
+  it("offers Archive on a local failed provider subagent's details and hides it on a remote one", async () => {
     const card: TaskCard = { ...sample("sample-child-1"), lane: "review", status: "failed", subagent: { subtitle: "Explore" } };
     const archive = { pending: () => false, press: vi.fn() };
     const onOpen = vi.fn();
     const tree = await render(React.createElement(React.Fragment, null,
       details(card, { archive, onOpen }),
       React.createElement(DetailActionBar, { card, archive, onOpen, theme: LIGHT, language: "zh", strings: BOARD_STRINGS.zh.sidebar })));
+    expect(tree.root.findAll((node) => typeof node.type === "string" && ["detail-archive", "detail-bar-archive"].includes(node.props.testID))).toHaveLength(2);
+    await act(async () => hostByTestId(tree.root, "detail-archive").props.onPress());
+    expect(archive.press).toHaveBeenCalledWith(card.id);
+    // Remote provider subagent hides Archive (plugin marks live on this host only).
+    const remoteCard: TaskCard = { ...card, host: { id: "studio", label: "Studio", local: false, online: true } };
+    await act(async () => tree.update(React.createElement(React.Fragment, null,
+      details(remoteCard, { archive, onOpen }),
+      React.createElement(DetailActionBar, { card: remoteCard, archive, onOpen, theme: LIGHT, language: "zh", strings: BOARD_STRINGS.zh.sidebar }))));
     expect(tree.root.findAll((node) => typeof node.type === "string" && ["detail-archive", "detail-bar-archive"].includes(node.props.testID))).toHaveLength(0);
-    expect(archive.press).not.toHaveBeenCalled();
   });
+
 
   it.each([["light", LIGHT], ["dark", DARK]] as const)("uses the %s theme accent for detail open actions", async (_name, theme) => {
     const child = { ...sample("sample-child-1"), openTab: false };

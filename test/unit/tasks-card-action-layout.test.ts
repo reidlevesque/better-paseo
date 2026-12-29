@@ -9,6 +9,7 @@ vi.mock("../../client/state/home-directory", () => ({ useHomeDirectory: () => un
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import React from "react";
+import { StyleSheet } from "react-native";
 
 vi.hoisted(() => {
   (globalThis as { __rnMockOS?: string }).__rnMockOS = "ios";
@@ -17,11 +18,12 @@ vi.hoisted(() => {
 
 vi.mock("react-native", async () => import("./helpers/rn-mock"));
 // The details' Info tab reveals folders over RPC; the request block never calls it.
-vi.mock("@getpaseo/plugin/client", async (original) => ({ ...await original<object>(), useRpc: () => async () => ({ revealed: null, error: null }) }));
+vi.mock("@getpaseo/plugin/client", async (original) => ({ ...await original<object>(), ...await import("./helpers/sample-layout"), useRpc: () => async () => ({ revealed: null, error: null }) }));
 vi.mock("@getpaseo/plugin/client/ui", async () => {
   const react = await import("react");
   const rn = await import("./helpers/rn-mock");
   return {
+    AgentChat: () => null,
     Icon: (props: Record<string, unknown>) => react.createElement("Icon", props),
     Modal: Object.assign(
       (props: Record<string, unknown> & { children?: React.ReactNode }) => props.open ? react.createElement("Modal", props, props.children) : null,
@@ -55,12 +57,15 @@ import { TasksTypographyScale } from "../../client/tasks/typography";
 import { cardStrings } from "../../client/tasks/cards/strings";
 import { estimateTextWidth, hostChildren, measureHostTree, settleHostLayout, wrapLines, type Frame } from "./helpers/yoga-host-layout";
 import { resetActionWidths } from "../../client/tasks/cards/action-row";
+import { AgentChat } from "@getpaseo/plugin/client/ui";
+import { setBoardAccess } from "../../client/tasks/board/access";
+import { DetailChat } from "../../client/tasks/cards/detail-chat";
 import { DetailActionBar, TaskDetailCards } from "../../client/tasks/cards/detail-cards";
 import { SidebarOverview } from "../../client/tasks/board/sidebar-overview";
 import { BOARD_STRINGS } from "../../client/tasks/board/strings";
 
 describe("sidebar overview", () => {
-  it.each(["zh", "en"] as const)("hides the labels in each row together when narrow or enlarged and restores them on resize (%s)", async (language) => {
+  it.each(["zh", "en", "ja", "ko"] as const)("hides the labels in each row together when narrow or enlarged and restores them on resize (%s)", async (language) => {
     const onOpen = vi.fn();
     const counts = { needs_input: 0, running: 3, review: 1, done: 12, archived: 68 };
     await act(async () => {
@@ -185,6 +190,50 @@ function sample(id: string): TaskCard {
 }
 
 type Language = "zh" | "en";
+
+it.each([true, false])("disables the embedded composer on a read-only board (phone %s)", async (phone) => {
+  setBoardAccess("read");
+  try {
+    await act(async () => {
+      renderer = TestRenderer.create(React.createElement(DetailChat, {
+        theme: THEME, tokens: taskTokens(THEME), card: sample("sample-running"), hostId: "host-1",
+        phone, zh: false, onBack() {},
+      }));
+    });
+    expect(renderer!.root.findByType(AgentChat).props.composer).toBe(false);
+  } finally {
+    setBoardAccess("owner");
+  }
+});
+
+it.each(["zh", "en"] as const)("keeps the conversation label left of its icon at narrow widths (%s)", async (language) => {
+  await act(async () => {
+    renderer = TestRenderer.create(React.createElement(DetailChat, {
+      theme: THEME, tokens: taskTokens(THEME), card: sample("sample-running"), hostId: "host-1",
+      phone: true, zh: language === "zh", onBack() {}, onOpen() {}, onClose() {},
+    }));
+  });
+  const host = (id: string) => renderer!.root.find((node) => typeof node.type === "string" && node.props.testID === id);
+  const header = hostChildren(host("detail-chat-page"))[0]!;
+  const button = host("detail-chat-open-tab");
+  const [label, icon] = hostChildren(host("detail-chat-open-tab-fill"));
+  expect(label!.children).toEqual([language === "zh" ? "打开对话" : "Open"]);
+  expect(icon!.props.name).toBe("ExternalLink");
+  for (const width of [320, 390, 600]) {
+    for (const textScale of [1, 1.6]) {
+      const frames = measureHostTree(header, { width, textScale });
+      const text = frames.get(label!)!;
+      const glyph = frames.get(icon!)!;
+      expect(text.left + text.width).toBeLessThan(glyph.left);
+      const close = frames.get(host("detail-chat-close"))!;
+      expect(glyph.left + glyph.width).toBeLessThanOrEqual(close.left);
+      expect(close.left + close.width).toBeCloseTo(width);
+      expect(close.width).toBe(44);
+      expect(frames.get(button)!.height).toBeGreaterThanOrEqual(44);
+      expect(frames.get(hostChildren(header)[1]!)!.width).toBeGreaterThan(0);
+    }
+  }
+});
 
 function phoneCard(card: TaskCard, language: Language, overrides: Partial<TaskCardViewProps> = {}): React.ReactElement {
   const props: TaskCardViewProps = {
@@ -412,6 +461,27 @@ function unevenLines(frames: Map<ReactTestInstance, Frame>, bar: ReactTestInstan
     return problems;
   });
 }
+
+describe("phone card action outlines", () => {
+  it.each(["ios", "android", "web"])("keeps ordinary and split outlines aligned on %s", async (os) => {
+    globalThis.__rnMockOS = os;
+    for (const split of [false, true]) {
+      const card = { ...sample("sample-done"), children: split ? sample("sample-running").children : [] };
+      const view = phoneCard(card, "zh", { onArchive() {}, onOpen() {}, onUnread() {} });
+      await act(async () => {
+        if (renderer) renderer.update(view);
+        else renderer = TestRenderer.create(view);
+      });
+      await settleHostLayout(row, { width: 390, textScale: 1 });
+      for (const id of ["task-card-unread", split ? "task-card-archive-split-outline" : "task-card-archive", "task-card-open-tab"]) {
+        const node = row().find((item) => typeof item.type === "string" && item.props.testID === id);
+        const style = Object.assign({}, ...[node.props.style].flat(Infinity));
+        if (os === "web") expect(style.boxShadow).toContain("inset 0 0 0 0.5px");
+        else expect(style.borderWidth).toBe(StyleSheet.hairlineWidth);
+      }
+    }
+  });
+});
 
 describe("phone archive split under native layout", () => {
   it.each([240, 320, 390].flatMap((width) => [1, 1.4].flatMap((scale) => (["zh", "en"] as const).map((language) => [width, scale, language] as const))))(
@@ -1522,6 +1592,34 @@ describe("phone card action bar under native (Yoga) layout", () => {
     },
   );
 
+  it.each((["ios", "android", "web"] as const).flatMap((os) => [296, 390, 520].flatMap((width) => [1, 1.35, 1.8].flatMap((scale) => (["zh", "en"] as const).map((language) => [os, width, scale, language] as const)))))(
+    "fits conversation preview beside Open on %s at %ipt, text scale %f, %s",
+    async (os, width, textScale, language) => {
+      (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+      const sheet = os !== "web" && width === 520;
+      await act(async () => {
+        renderer = TestRenderer.create(React.createElement(TasksTypographyScale, { factor: textScale, children: React.createElement(DetailActionBar, {
+          card: sample("sample-running"), theme: THEME as never, language, strings: BOARD_STRINGS[language].sidebar,
+          sidebar: sheet || os === "web", onOpen() {}, onClose: sheet ? () => {} : undefined,
+          chat: { host: "host-1", preview: false, setPreview() {} }, stop: { phase: "idle", onPress() {} },
+        }) }));
+      });
+      const bar = () => renderer!.root.find((node) => typeof node.type === "string" && node.props.testID === "detail-action-bar");
+      const frames = await settleHostLayout(bar, { width, textScale });
+      const items = hostChildren(bar());
+      const chat = items.find((item) => item.props.testID === "detail-chat-open")!;
+      expect(items[items.indexOf(chat) + 1]!.props.testID).toBe("detail-bar-open");
+      if (width >= 390 && textScale === 1 && language === "zh") expect(labelsOf(chat).map((node) => node.children.join(""))).toContain("查看完整对话");
+      const box = frames.get(bar())!;
+      for (const item of items) {
+        const frame = frames.get(item)!;
+        expect(frame.left).toBeGreaterThanOrEqual(box.left);
+        expect(frame.left + frame.width).toBeLessThanOrEqual(box.left + box.width + 0.5);
+        expect(frame.top).toBeCloseTo(frames.get(chat)!.top, 0);
+      }
+    },
+  );
+
   it.each((["ios", "android"] as const).flatMap((os) => [300, 340, 500].flatMap((width) => [1, 1.35, 1.8].flatMap((scale) => (["zh", "en"] as const).map((language) => [os, width, scale, language] as const)))))(
     "fits a review task's Mark read, Archive, Open and Close in the sheet bar on %s at %ipt, text scale %f, %s",
     async (os, width, textScale, language) => {
@@ -1610,6 +1708,34 @@ describe("phone card action bar under native (Yoga) layout", () => {
     act(() => close.props.onPress());
     expect(onClose).toHaveBeenCalledOnce();
   });
+
+  it.each((["ios", "android"] as const).flatMap((os) => [300, 340].flatMap((width) => [1, 1.35].flatMap((scale) => (["zh", "en"] as const).map((language) => [os, width, scale, language] as const)))))(
+    "fits Keep unread, Archive, and Open parent on a done phone subagent card on %s at %ipt, scale %f (%s)",
+    async (os, width, textScale, language) => {
+      (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+      const doneSub: TaskCard = {
+        ...sample("sample-done"),
+        id: "sub-done",
+        subagent: { subtitle: "Explore" },
+        parent: { id: "parent", title: "Parent", missing: false, archived: false },
+      };
+      await act(async () => {
+        renderer = TestRenderer.create(React.createElement(TasksTypographyScale, {
+          factor: textScale,
+          children: phoneCard(doneSub, language, { onOpen: () => {}, onUnread: () => {}, onSubagentArchive: () => {} }),
+        }));
+      });
+      const frames = await settleHostLayout(row, { width, textScale });
+      const box = frames.get(row())!;
+      const items = hostChildren(row());
+      expect(items.map((node) => node.props.testID)).toEqual(["task-card-unread", "task-card-archive", "task-card-open-parent"]);
+      for (const item of items) {
+        const frame = frames.get(item)!;
+        expect(frame.left).toBeGreaterThanOrEqual(box.left - 0.5);
+        expect(frame.left + frame.width).toBeLessThanOrEqual(box.left + box.width + 0.5);
+      }
+    },
+  );
 
   it("gives a card that mounts after another its buttons' widths at once, with no second layout pass", async () => {
     const card = sample("sample-running");

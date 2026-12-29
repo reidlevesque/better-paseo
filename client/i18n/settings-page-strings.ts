@@ -4,6 +4,7 @@
  * title are in `settings-strings.ts`.
  */
 import { SYSTEM_APP_NAMES, SETTINGS_SCREEN_TITLES, type SettingsLanguage } from "./settings-strings";
+import { createLocaleRecord, remoteText } from "./overlay";
 
 const en = {
   /** The screen's title: Paseo's plugin menu item and the page header. */
@@ -162,7 +163,7 @@ const en = {
   liveUiTitle: "Let genui render interactive replies",
   passThroughToolsTitle: "Tools left to other plugins",
   passThroughToolsDescription: "Enter tool names or MCP server names, separated by commas. Paseo or another plugin renders these calls.",
-  liveUiDescription: "Replies with ui or app code blocks are handed to genui or another renderer. Without one, Paseo shows ordinary Markdown without the plugin reply footer.",
+  liveUiDescription: "Replies with ui, app, openui-lang, openui-pane, a2ui, or a2ui-pane code blocks are handed to genui, interactive-ui, or another renderer. Without one, Paseo shows ordinary Markdown without the plugin reply footer.",
   markdownDescription:
     "Headings, lists and highlighted code blocks drawn by the plugin. Completed Mermaid blocks use Paseo's diagram renderer. Turn this off for host images or Paseo's file-path links.",
   markdownTips: [{ label: "Supported", text: "Headings, lists and highlighted code blocks drawn by the plugin; completed Mermaid blocks use Paseo’s diagram renderer." }, { label: "Limitations", text: "Turn this off for host images or Paseo’s file-path links." }],
@@ -444,7 +445,7 @@ const zh: SettingsStrings = {
   liveUiTitle: "交给 genui 渲染交互式回复",
   passThroughToolsTitle: "交给其他插件的工具",
   passThroughToolsDescription: "输入工具名或 MCP 服务名，用逗号分隔。匹配的调用由 Paseo 或其他插件显示。",
-  liveUiDescription: "包含 ui 或 app 代码块的回复会交给 genui 等渲染器。未安装这类插件时，Paseo 会显示普通 Markdown，且没有插件的回复信息栏。",
+  liveUiDescription: "包含 ui、app、openui-lang、openui-pane、a2ui 或 a2ui-pane 代码块的回复会交给 genui、interactive-ui 等渲染器。未安装这类插件时，Paseo 会显示普通 Markdown，且没有插件的回复信息栏。",
   markdownDescription: "由插件绘制标题、列表和语法高亮代码块；完整的 Mermaid 代码块由 Paseo 绘图。需要宿主图片或 Paseo 的文件路径链接时请关闭。",
   markdownTips: [{ label: "支持内容", text: "由插件绘制标题、列表和语法高亮代码块；完整的 Mermaid 代码块由 Paseo 绘图。" }, { label: "使用限制", text: "需要宿主图片或 Paseo 的文件路径链接时请关闭。" }],
   googleFaviconsTitle: "用 Google 补全网站图标",
@@ -569,4 +570,35 @@ const zh: SettingsStrings = {
   resetDescription: "把聊天展示选项恢复为默认值，这台主机的所有客户端都会生效。任务看板设置单独恢复。",
 };
 
-export const SETTINGS_STRINGS: Readonly<Record<SettingsLanguage, SettingsStrings>> = { en, zh };
+export const SETTINGS_STRINGS: Readonly<Record<SettingsLanguage, SettingsStrings>> = createLocaleRecord(
+  "settings",
+  en,
+  zh,
+  (locale) => ({
+    syncInvalid: (error) => remoteText(locale, "settings.syncInvalid", en.syncInvalid(error), { error }),
+    syncError: (error) => remoteText(locale, "settings.syncError", en.syncError(error), { error }),
+    accentOption: (name) => remoteText(locale, "settings.accentOption", en.accentOption(name), { name }),
+    inlineCodeOption: (name) => remoteText(locale, "settings.inlineCodeOption", en.inlineCodeOption(name), { name }),
+    monoFollowingAppearance: (family, size) => remoteText(
+      locale,
+      family ? "settings.monoFollowingAppearance" : "settings.monoFollowingAppearanceDefault",
+      en.monoFollowingAppearance(family, size),
+      { family: family ?? "", size },
+    ),
+    monoDefaultWeb: (size) => remoteText(locale, "settings.monoDefaultWeb", en.monoDefaultWeb(size), { size }),
+    monoDefaultNative: (size) => remoteText(locale, "settings.monoDefaultNative", en.monoDefaultNative(size), { size }),
+    codeSizeDescription: (min, max) => remoteText(locale, "settings.codeSizeDescription", en.codeSizeDescription(min, max), { min, max }),
+    codeSizeValue: (size) => remoteText(locale, "settings.codeSizeValue", en.codeSizeValue(size), { size }),
+    blockSizeDescription: (min, max) => remoteText(locale, "settings.blockSizeDescription", en.blockSizeDescription(min, max), { min, max }),
+    blockSizeValue: (size) => remoteText(locale, "settings.blockSizeValue", en.blockSizeValue(size), { size }),
+    detailsSizeDescription: (min, max, initial) => remoteText(locale, "settings.detailsSizeDescription", en.detailsSizeDescription(min, max, initial), { min, max, initial }),
+    detailsSizeValue: (size) => remoteText(locale, "settings.detailsSizeValue", en.detailsSizeValue(size), { size }),
+    hoverDelayDescription: (min, max) => remoteText(locale, "settings.hoverDelayDescription", en.hoverDelayDescription(min, max), { min, max }),
+    agentEnabledCount: (count) => remoteText(locale, "settings.agentEnabledCount", en.agentEnabledCount(count), { count }),
+    agentUpdateTo: (version) => remoteText(locale, "settings.agentUpdateTo", en.agentUpdateTo(version), { version }),
+    agentReferenceVersion: (version) => remoteText(locale, "settings.agentReferenceVersion", en.agentReferenceVersion(version), { version }),
+    agentReferencePackage: (name) => remoteText(locale, "settings.agentReferencePackage", en.agentReferencePackage(name), { name }),
+    agentLatestPackage: (name) => remoteText(locale, "settings.agentLatestPackage", en.agentLatestPackage(name), { name }),
+    versionChecked: (time) => remoteText(locale, "settings.versionChecked", en.versionChecked(time), { time }),
+  }),
+);

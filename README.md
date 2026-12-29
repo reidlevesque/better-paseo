@@ -9,10 +9,12 @@
 A [Paseo](https://paseo.sh) plugin that redraws the chat timeline of every agent Paseo runs,
 whichever provider is behind it (Claude Code, Codex, Oh My Pi and the rest): tool calls, reasoning,
 replies, prompts, checklists and errors become compact, typed, syntax-aware rows that follow the
-active Paseo theme. It adds a **Tasks** board that lays out every agent on the host in lanes by state,
+active Paseo theme. It adds a **Tasks** board that lays out agents from multiple hosts in lanes by state,
 and it is drawn for the device in your hand: a phone gets a details drawer you can pinch and a
 one-lane board you swipe through, a pad gets floating and side panels and a board with a details
 sidebar or sheet. The performance section compares timeline performance against native Paseo, with full measurements in [Performance Benchmarks](docs/performance.md).
+
+As of December 21, 2026, Better Paseo ranked first on [Paseo’s all-time plugin chart](https://paseo.sh/plugins?window=all#most-installed) with about 15,700 installs.
 
 | Timeline · 62 s | Tasks board · 53 s |
 | --- | --- |
@@ -25,7 +27,41 @@ The timeline film follows one turn on iPhone from its plan to the reply, steps t
 > Task and approval cards, which current Paseo never feeds a plugin (see
 > [Known Limitations](docs/limitations.md)). This README describes what the fork adds and how it performs.
 
-> **Requirement:** Requires Paseo `>=0.17.0`. Install via `paseo plugin install roundreddot/better-paseo` (see [Installation Guide](docs/install.md)).
+> **Requirement:** Requires Paseo `>=0.20.0`. Install via `paseo plugin install roundreddot/better-paseo` (see [Installation Guide](docs/install.md)).
+
+## What’s new in 1.11.0
+
+Read a full conversation, quote a reply and follow up without leaving the Tasks board. Empty lanes can now fold away to make room for active tasks.
+
+Before updating, make sure both the Paseo app and daemon are on **0.20.0 or later**. The board imports your existing preferences the first time you open it.
+
+### Reply from the task sidebar
+
+In task details, choose **View full conversation** next to **Open**. Type your reply in the Paseo composer at the bottom. Opening the full conversation may mark the task as read.
+
+On desktop and web, quote a whole reply or select a passage and choose **Add to chat**. Press **O** to open the conversation in a tab.
+
+### Continue on a phone or tablet
+
+Tap a task card, then **View full conversation** to reply from the composer at the bottom. When task details appear in a bottom sheet, it opens at its maximum height over the toolbar. Tap the close button in the header or the shaded area outside the sheet to return to the board.
+
+### Fold empty lanes automatically
+
+Turn on **Auto-collapse empty lanes** in the board toolbar. Empty lanes shrink to narrow strips and reopen when a task arrives. If you reopen a lane manually and it stays empty for 5 seconds, it folds again. This setting is off by default and applies to each device separately.
+
+### Messages and files
+
+- Hover over or tap a Feishu @mention with an avatar to see the contact card and open a chat in Feishu. The task host loads the avatar and profile.
+- Review the original options alongside your submitted answers to Codex async questions.
+- Switch translation on or off separately in the raw and rendered views of agent status notifications and reply previews.
+- Markdown now recognizes absolute local paths even when invisible characters precede them.
+- Inline link icons sit more evenly alongside text on Android. Links to the Alibaba Cloud Help Center now have their own icon.
+
+### Interface refinements
+
+- Reduced the extra space below the composer in iOS conversation previews and thinned the borders of task card buttons on phones.
+- The two open buttons in task details now have matching borders. The chat header also labels the action to open the conversation.
+- Narrow cards keep the pending request count visible even when permission requests contain long paths.
 
 ## Highlights
 
@@ -36,8 +72,8 @@ The timeline film follows one turn on iPhone from its plan to the reply, steps t
 
 - **Measured performance.** Against Paseo 0.18.2, 220 serial Web and iOS replays (five runs per cell) show 88% less Web main-thread time on the long reply, 18.984 seconds down to 2.221. History replay is higher with the plugin, against a no-plugin baseline that is bimodal. Details in [Performance](#performance) and [full benchmarks](docs/performance.md).
 
-- **Agent steps at three levels.** **Standard**, the default, folds a turn's successful reads,
-  edits and commands into one work card; **Detailed** gives every call a collapsed 26pt row with a
+- **Agent steps at three levels.** **Standard**, the default, folds a turn's reads,
+  edits, writes and commands into one work card; **Detailed** gives every call a collapsed 26pt row with a
   typed summary that stays open or closed across completion, history and remounts; **Simple**
   keeps only the conversation and its results. See [Agent steps](#agent-steps).
 - **An icon for every tool.** Shell rows draw the program they run (101 icons for 209 programs,
@@ -48,12 +84,12 @@ The timeline film follows one turn on iPhone from its plan to the reply, steps t
   [Block details](#block-details).
 - **Block-by-block streaming replies.** Finished Markdown blocks are cached while growing code and
   tables are repaired.
-- **Tasks board.** Every agent on the host by state (waiting, running, to review, done and
+- **Tasks board.** Agents from selected hosts by state (waiting, running, to review, done and
   archived), with Paseo's label colours and project icons, Stop, Mark as read, Archive and
   permission buttons on the card, and a details view with the running turn's clock and tokens, the
   first prompt, the last reply, subtasks and usage. See [Tasks board](#tasks-board).
-- **Follows Paseo.** Fonts, sizes, colours and language follow the host by default; settings are
-  stored on the daemon and shared by desktop, web, iOS and Android.
+- **Follows Paseo.** Fonts, sizes, colours and language follow the host by default; clients on
+  the same daemon share chat preferences. Some board settings stay on each device.
 - **Light on reconnect.** The client ships minified and the Tasks board loads only when it is on,
   so the plugin catalog Paseo sends on every reconnect fell from 1,977 KB to 722 KB (measured on a
   Paseo 0.12 daemon when the change landed, 2026-10-23).
@@ -142,9 +178,8 @@ plugin treats that session as having a pointer as well.
   in the system dialog. A tap chooses a card for the details. Where the details go depends on the
   board's width: a sidebar beside
   the lanes from 1,020pt (a 13-inch iPad in landscape), a floating panel over them from 784pt, and
-  under 760pt (an 11- or 13-inch iPad in portrait with Paseo's sidebar open) a bottom sheet that
-  leaves the lanes live. The sheet
-  opens at half height, pulls to full, and lays the card out in two columns from 640pt. Below 760pt
+  under 760pt (an 11- or 13-inch iPad in portrait with Paseo's sidebar open) a bottom sheet.
+  Tapping a card opens the sheet at full height. It uses two columns from 640pt. Below 760pt
   the board's header keeps search and the archived-lane switch, and folds the empty-groups switch,
   filters, done window, sort, subtasks switch and lane width into a sheet; the lanes keep their
   width and scroll sideways, from their headers and the gaps between cards as well as from the
@@ -156,7 +191,7 @@ plugin treats that session as having a pointer as well.
 
 | 13-inch, landscape: Tasks with the details sidebar | 13-inch, portrait: Tasks with the details sheet |
 | --- | --- |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--images--ipad-tasks-dark.png"><img width="440" alt="13-inch iPad in landscape: the Tasks board's one-row toolbar and lanes, every card with Stop and Open and a dashed read-only subagent card under Running, with a waiting card's details in the sidebar on the right" src="https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--images--ipad-tasks-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--images--ipad-tasks-sheet-dark.png"><img width="300" alt="13-inch iPad in portrait: the Tasks board's lanes, with a dashed read-only subagent card and a failed card under Review, above a two-column bottom sheet with a waiting card's details, Stop and Open, Allow and Deny" src="https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--images--ipad-tasks-sheet-light.png"></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--images--ipad-tasks-dark.png"><img width="440" alt="13-inch iPad in landscape: the Tasks board's one-row toolbar and lanes, every card with Stop and Open and a dashed subagent card under Running, with a waiting card's details in the sidebar on the right" src="https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--images--ipad-tasks-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--images--ipad-tasks-sheet-dark.png"><img width="300" alt="13-inch iPad in portrait: the Tasks board's lanes, with a dashed subagent card and a failed card under Review, above a two-column bottom sheet with a waiting card's details, Stop and Open, Allow and Deny" src="https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--images--ipad-tasks-sheet-light.png"></picture> |
 
 Keyboard shortcuts, the desktop hover preview, Command-click table ranges, and the board's
 double-click and right-click menu are web and desktop only; an iPad with a keyboard does not get
@@ -210,15 +245,14 @@ highlighting, image reads, opening files and the plugin's own find bar.
 
 **Agent steps** sets how much of each turn the chat shows. It sits under **General** in the
 settings, in a pill beside Paseo's message box and behind the `/bp-timeline` command (`1`, `2` or `3`
-picks a level, nothing cycles), and like every setting it is shared by all clients of the host:
+selects a level, no argument cycles through them). All clients on the same host share this setting.
 
 - **Simple:** the conversation and its results. Tool calls, reasoning, checklists and compaction
   rows are hidden; questions, plans, agent notices and Oh My Pi's background jobs stay.
-- **Standard** (default): a turn's successful reads, edits, writes and commands fold into one work
-  card above its final reply (under the newest row while the turn runs). Failed calls and commands,
-  sub-agents, agents started through Paseo, questions and plans keep their own rows; reasoning is
-  hidden. Edits fold only while **Plugin markdown for replies** is on, since the card sits on the
-  reply.
+- **Standard** (default) hides reasoning and groups reads, edits, writes and commands in one work card when
+  **Plugin markdown for replies** is on. Select the failure count to see failed or cancelled
+  calls, including commands with nonzero exit codes. Questions, plans, `apply_patch` and subtasks
+  keep their own rows. While a turn runs, the card appears in the chat footer if no row can hold it.
 - **Detailed:** every call, thought and checklist has its own row, as described below.
 
 The work card's first row, **Work · N steps · M tool calls**, opens the turn in the details panel:
@@ -269,7 +303,7 @@ commas; those calls are left to Paseo or another plugin's renderer, as are the k
 - The open or closed state is kept per call (`agentId:callId`) outside the component, so it
   survives completion, scrolling into history and remounts. On iOS and Android the header stays
   where it was pressed and the content opens below it.
-- A failed call shows a one-line error; with **Open failed calls** on, it starts expanded unless
+- A failed call with its own row shows a one-line error; with **Open failed calls** on, it starts expanded unless
   the reader has already chosen its open or closed state.
 - Rows keep the time they first appeared, so parallel reads no longer reorder or change spacing
   when one finishes first.
@@ -681,6 +715,8 @@ names and addresses are never read. A local file link gets a file card instead (
   row copies the absolute path (a text file opens in the details panel instead; see
   [Opening files](#opening-files)). On any device, a link to a file that no longer exists copies
   the pressed text.
+- On iOS and Android, a hold on a web link in a reply copies its address and confirms with a toast;
+  a tap opens it.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--docs--images--selection-actions-dark.png"><img alt="Selected text with Copy and Add to chat actions" src="https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--docs--images--selection-actions-light.png"></picture>
 
@@ -717,8 +753,8 @@ Translation is off by default and never runs on its own: nothing is translated u
 
 - **Free:** public machine translation (Microsoft, Google, Tencent TranSmart or Yandex, or
   **Automatic**, which tries them in turn). No key; the device sends the text itself.
-- **OpenAI compatible:** your own endpoint, key and model; the daemon sends the text, and the prompt
-  can be edited.
+- **OpenAI compatible:** use your own endpoint, key, model and prompt. The daemon sends the
+  text and streams the translation back.
 - **Agent:** a provider already signed in to Paseo. It waits for a Paseo release that can start a
   helper agent without tools, and shows as unavailable until then.
 
@@ -788,9 +824,12 @@ panels close on a tap outside them, and Android's back button closes any form.
 
 ## Tasks board
 
-**Tasks** sits in the sidebar's top group (counting waiting · running · to review) and in the
-Command Center. It opens a board of every agent on the host in lanes, sorted the way the sidebar's
-workspace status sorts them: **waiting** (oldest wait first), **running** (longest first),
+Open **Tasks** from the sidebar or Command Center. Use the host filter to choose which hosts
+to view together. On a multi-host board, each card and its details identify the host.
+When a remote host is online and writable and the client supports cancellation, **Stop** on the card or in details stops only that running task. Subtasks keep running. Use **Edit title** (R) when the target supports renaming. Automatic title updates (T), **Mark as read** (U) and **Keep unread** (N) require host-targeted plugin RPC and an available Better Paseo installation on the task’s host. The menu and keyboard shortcuts follow the same permissions.
+When a host goes offline, its cards show the last known state.
+
+The board groups tasks by state: **waiting** (oldest wait first), **running** (longest first),
 **to review** (finished unread, or failed), **done** (last 7 days by default, 50 at a time) and
 **archived** (archived agents, and those of archived workspaces, in the same window). A parent
 whose own turn has ended stays in running while a subtask still runs or waits, timed by their work;
@@ -814,8 +853,7 @@ until you choose **Manage in Paseo**. Older clients keep the built-in recorder. 
   folder and path copy on a press. The footer holds the timer (a running turn's start, then how
   long it has run) and the card's buttons. Which fields show is set by **Card density**.
 - Label colours follow Paseo's label definitions, and project icons are the ones Paseo shows in its
-  sidebar. On Paseo 0.12 the plugin's server reads both from the daemon itself; see
-  [What a plugin cannot do](docs/limitations.md).
+  sidebar.
 - The status marks are Paseo's own sidebar marks. A failed card is tinted red. The timer of a
   finished turn comes from the turn's recorded end, so opening an old agent's tab does not stretch
   it, and a Claude turn that ended on an error (a session limit, an invalid key) counts as failed.
@@ -824,8 +862,7 @@ until you choose **Manage in Paseo**. Older clients keep the built-in recorder. 
   the tab too; on a tablet the buttons always show in a row under the timer, and on a phone Open ends
   the action bar. A subtask card adds **Open parent** beside Open when Paseo can open the parent tab;
   its parent link remains above. A parent carries a subtask pill with a count per status; pressing
-  it lists the children on the card, and a press on
-  a child's row reveals and flashes that child's card.
+  it lists up to eight rows at a time. Scroll for more or select a row to locate the child’s card.
 - **Stop**, behind a Power icon, leads the buttons. It asks
   for a second press on web and in the system dialog on iOS and Android. A parent can stop alone or
   with its running children. On a waiting desktop card Stop moves to the menu and the details,
@@ -835,8 +872,8 @@ until you choose **Manage in Paseo**. Older clients keep the built-in recorder. 
 - **Mark as read** takes Stop's place on a card in to review, finished or failed, in the unread
   green. It clears the agent's attention in Paseo and moves the card to done until the next
   prompt, unless a turn or sub-agent fails after it. **Keep unread** on a done card sends it back to
-  to review.
-- **Archive** on a review or done card archives the agent, as Paseo's own Archive does; on a review
+  the review lane.
+- **Archive** on a regular review or done card archives the agent in Paseo. On a review
   card it sits between Mark as read and Open. An archived task has
   **Unarchive** where Open was, because Paseo cannot keep an archived agent's tab open for a plugin;
   Open returns once the task is back. If archiving the workspace removed its worktree and Paseo can recover the workspace, Unarchive has Paseo rebuild it first, as Paseo's own Restore does.
@@ -851,28 +888,21 @@ until you choose **Manage in Paseo**. Older clients keep the built-in recorder. 
   under a sweep of light as the model writes it; errors keep the original title and can be
   dismissed or retried. A manual title
   change during generation is preserved.
-- Sub-agents a provider runs itself (Claude Code's Agent tool) get read-only cards with dashed
-  borders: in running while they work and in to review after they fail, with the parent's project
-  and labels. They have no Stop, Mark as read or Archive; Open opens the parent's tab, where Paseo
-  lists them. A failure since the parent's latest prompt also moves a finished parent to to
-  review.
+- Provider sub-agents (such as Claude Code’s Agent tool) have dashed cards with their parent’s
+  project and labels. **Open** takes you to the parent’s conversation. Failed sub-agents move to
+  review. Mark them as read individually or with their parent. Local sub-agent cards also support
+  **Keep unread**, **Archive** and **Unarchive**. Archiving only changes the card in Better Paseo.
 - Cards slide between lanes rather than jump, also when a filter changes; lanes ease as they
   collapse, expand or change width, and a lane's count rolls to its new value. Reduced Motion
   turns these off.
 
 ### Filters, sort and keys
 
-- Filter by agent, label, project and workspace. The project and workspace menus have a search
-  field, each project shows its folder under its name, and picking a project picks all its
-  workspaces. The search box matches titles and project, workspace and branch names. Several picks
-  of one filter fold into one chip ("2 projects and 1 workspace selected") led by the filter's
-  icon. When the filters leave out some of a lane's cards, a line under the lane says how many and
-  which filters. While searching, a line beside the field reports how many tasks' first messages
-  are loaded ("86 loaded") and disappears when they finish; closed sessions and unavailable
-  providers are not counted or retried, and their titles, projects and labels still match. The
-  yellow number at the end of the sidebar's Tasks row opens "Hidden tasks"; "Clear filters" at the
-  bottom of that dialog (bottom right on desktop) clears the search and filters the same way the
-  board toolbar does, and closes the dialog.
+- Filter by host, agent, label, project or workspace. Selecting a project includes all its
+  workspaces. Search matches task details and first messages. Turn on **Full search** to include
+  messages and reasoning from available conversations. Results appear as content loads.
+- Double-click the space below the cards to collapse a lane. You can also double-click or
+  double-tap an empty lane to collapse it.
 - The bar ends with the done window (24h, 7d, ∞), switches for subtasks, the archived lane and
   groups with no tasks, the sort and the lane width; a pointer resting on a control shows
   what it does. With subtasks hidden, a subtask folds into its parent's card, but running, waiting
@@ -883,10 +913,12 @@ until you choose **Manage in Paseo**. Older clients keep the built-in recorder. 
   focused card's tab, / searches, ] toggles the sidebar, Esc backs out one layer at a time. On the
   focused or selected card, the letters its right-click menu shows run that row without opening
   the menu: A archives (or unarchives), U marks read, N marks unread, R renames, T updates the
-  title, S stops, C/I/W/P copy, O opens the parent's tab, B shows the parent's card, F opens the
+  title, S stops, C/I/W/P copy, O opens the parent's tab when the card has focus, B shows the parent's card, F opens the
   filter rows. Shift+S and Shift+A switch subtasks and the archived lane. `.` or Shift+F10 opens
   the card's menu, Space shows or hides its details, E folds or unfolds the empty lanes, G switches
   groups with no tasks and `,` opens the Tasks settings.
+- **Auto-collapse empty lanes** is off by default. Set it in Tasks settings, the desktop toolbar
+  or the tablet view menu. The choice applies only to this device.
 
 ### Card details
 
@@ -903,7 +935,8 @@ a failed run, or a summary of the last turn's time, cost and tokens. Then, with 
 card putting Properties first:
 
 - **First prompt** and the agent's **Last reply**, drawn as Markdown, each with Copy; a long
-  one folds to four lines until you open it.
+  one folds to four lines. Choose **View full conversation** to browse the conversation on the
+  board, including image previews in user messages.
 - **Subtasks**, drawn like Paseo 0.12's subagent rows: the agent's mark with the status on its
   corner (a green check for a finished child, an archive mark for an archived one), the title over
   model, thinking, mode and context, and counts per status above them. Ten show until the count line
@@ -914,10 +947,15 @@ card putting Properties first:
 - **Usage**: context, a token mix chart, total cost and the last turn's time.
 - **Activity**: created, last message, turn started or waiting, and the last update or failure.
 
-A text or Markdown file linked in the details (in the first prompt or the last reply) opens over
-them, rendered or as raw text, with **Copy file content** and, where the device can open it,
-**Open file**; closing it returns to
-the card. The details have no message box, so their menus offer no Quote or Add to chat.
+Select a file link in the details sidebar to open a bottom drawer. Drag to resize it or close
+it to return to the card. Remote files load from the task’s host.
+The summary and file preview menus omit Quote and Add to chat.
+
+On desktop, web, phones and tablets, choose **View full conversation** beside **Open** in the task
+details toolbar to reply with Paseo’s composer. Opening the conversation can mark the task as read. **Open conversation** in
+the header takes you to the agent tab. Hosts supporting the shortcut also show it in the top right
+of the composer. Escape can interrupt a running agent, so use **← Messages** to return to the
+summary.
 
 ### By screen size
 
@@ -926,7 +964,7 @@ the card. The details have no message box, so their menus offer no Quote or Add 
 | Phone (Paseo's compact layout) | a sheet over the board that steps to the previous and next card of its lane, with Open or Open to answer and Stop or Archive, or the permission buttons, pinned at thumb height | one lane at a time behind tabs with lane counts; search and the archived-lane switch; the empty-groups switch and filters in a sheet |
 | From 1,020pt | a sidebar beside the lanes; on desktop and web its edge drags its width, live | full filter bar |
 | 784–1,020pt | a floating panel over the lanes, brought in by a card or the sidebar switch and put away by a click on blank lanes or Esc | full filter bar |
-| Under 760pt (a foldable, a portrait tablet with Paseo's sidebar open) | a non-modal bottom sheet: half height, full from its handle, closed by a drag down, a click on blank lanes, the close button or Esc; two columns from 640pt | one row: search and the archived-lane switch, plus a sheet with empty-groups, filters, sort, subtasks, done window and lane width |
+| Under 760pt (a foldable, a portrait tablet with Paseo's sidebar open) | a bottom sheet that opens at full height when you tap a card. Drag down, tap the backdrop or the close button, or press Esc to dismiss it; two columns from 640pt | one row: search and the archived-lane switch, plus a sheet with empty-groups, filters, sort, subtasks, done window and lane width |
 
 Each form holds for 24pt past its edge, so a board resized across a threshold does not flip back
 and forth. On a tablet or desktop board too narrow for its lanes, the lanes keep their width and
@@ -977,7 +1015,7 @@ and hides Agent steps and the Tool calls, Spacing, Messages and Hover previews g
 | Spacing | Tight rows | On | Reduces the gap under a plugin row from 16pt to 4pt when another row follows. Rows Paseo already stacks are left alone. Turn off if rows overlap. |
 | Spacing | Tight reply | On | Reduces the gap from 16pt to 4pt when a finished reply is followed by a plugin row, including a checklist. Turn off if they overlap. |
 | Messages | Plugin markdown for replies | On | Off hands replies to Paseo, restoring its full footer and enabling host images and Paseo's file links. Mermaid diagrams work with plugin Markdown on. |
-| Messages | Let genui render interactive replies | On | Hands replies with `ui` or `app` code blocks to another renderer. Without one, Paseo shows ordinary Markdown without the plugin reply footer. |
+| Messages | Let genui render interactive replies | On | Hands replies with `ui`, `app`, `openui-lang`, `openui-pane`, `a2ui`, or `a2ui-pane` code blocks to another renderer. Without one, Paseo shows ordinary Markdown without the plugin reply footer. |
 | Messages | Reply footer | On | The plugin footer under each completed turn's final reply: Copy, model, time, duration and Translate. Paseo 0.17.5 and later draw their own footer (Copy, Fork, duration) below it; turn this off to keep only Paseo's. |
 | Messages | Select text in table cells | Off | Phones only: lets a long press inside a Markdown table cell select part of its text like a paragraph, turning off whole-cell selection gestures. |
 | Messages | Tools left to other plugins | Empty | Tool names or MCP server names, separated by commas, whose calls Paseo or another plugin draws. |
@@ -1013,7 +1051,7 @@ sets the call's initial state.
 
 The **Tasks board** tab draws sample agents in every lane and redraws them as each option changes;
 on a wide page a **Desktop / Mobile** switch draws the board as a phone would. The record is
-`tasks` in `shared/tasks-settings.ts`, stored and shared the same way as the chat settings above.
+`tasks` in `shared/tasks-settings.ts`, except for options marked as device-only.
 
 Automatic title settings use a separate host-scoped `title-generation` record. By default a title
 comes from the card agent's own provider, model and thinking level; **Custom automatic title
@@ -1045,7 +1083,8 @@ agent API is required.
 | Cards | Labels shown | 2 | 1, 2, 3 or all before the rest fold into +N. |
 | Cards | Title lines | 2 | 1–4 lines or all of a card's title. Saved on this device only. |
 | Cards | Use minimal cards on phones | Off | On, phones draw the Minimal card whatever the density. |
-| Sidebar | Sidebar entry count | Waiting · Running · Review | Or Waiting only, or hidden. |
+| Sidebar | Sidebar style | Overview | Supported clients show lane counts and keep loading task history while the board is closed. Switch to Classic for a single row. Saved on this device only. |
+| Sidebar | Sidebar entry count | Waiting · Running · Review | In Classic, show all three counts, Waiting only or none. Hidden by default on native phones. Saved on this device only. |
 | Board | Done lane window | Last 7 days | Last 24 hours, last 7 days or all, for Done and Archived. The board's own window control changes only that board. |
 | Board | Lane width | Default | Narrow (260–280pt), Default (300–340pt) or Wide (340–400pt) on desktop, web and tablets, the same choice as the board's lane width menu; a board too narrow for them scrolls the lanes sideways. Phones show one lane at a time and hide this option. Saved on this device only. |
 | Board | Show subtasks | On | Off, subtasks fold into their parent's card; running, waiting and failed ones keep their own card unless the parent's card is in the same lane. Saved on this device only. |
@@ -1078,12 +1117,15 @@ On web and desktop, hover over a local file link in a reply to see its name, pat
 
 ![File preview for checkout-audit.md with its size, copy and folder actions, and path](https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/promo-v18-file-preview.png)
 
-A file name in a read, write, edit or code block, a path in a reply (`index.ts:12` and
-`index.ts#L12-L20` included) and a path in the work card are links. With **Block details panel**
-on, a text file (source, Markdown, JSON, logs and the like, up to 1 MB) opens whole in the
-[details](#block-details) panel, on a phone as well: Markdown is rendered, with raw text a toggle
-away, and the panel can copy the path or the content and open the file. Relative links inside it
-open the files beside it. In the Tasks details the file opens over the card instead.
+On supported desktop clients, web links can open in a browser beside the conversation and
+workspace files can open in Paseo’s file panel. Paths support line numbers and ranges such as
+`index.ts:12` and `index.ts#L12-L20`. Markdown links can also jump to a heading.
+
+- **Workspace file panels** preview images, HTML, Markdown (up to 5 MiB) and plain text (up to 2 MiB).
+- With **[Block details](#block-details)** enabled, you can also preview text files on phones
+  or outside the workspace. The limit here is 2 MiB including Markdown. Switch between rendered
+  Markdown and source. Relative links resolve from the file’s directory.
+- **HTML** previews in both panels support up to 20 MiB, including embedded images.
 
 Any other file, on desktop, asks the daemon to open the path, resolved against the agent's working
 directory, on the daemon's machine. **Open files with** picks one of the editors installed there;
@@ -1097,12 +1139,10 @@ directory, on the daemon's machine. **Open files with** picks one of the editors
   `xdg-open`, such as a headless server or a container, there is no screen to open it on, so the
   press copies the absolute path instead, with a toast, as on a touch device.
 
-With the details panel enabled, HTML previews support files up to 10 MB, including embedded images.
-On web and desktop, larger HTML files in replies open in the default browser. On a touch device a press
+On a touch device a press
 on any other file copies its path, with a toast (see [Paths, copying and
 selection](#paths-copying-and-selection)), since a phone cannot reach the daemon machine's screen.
-A file that is gone copies the pressed text. Paseo's own file panel is out of reach for now; see
-[What a plugin cannot do](docs/limitations.md).
+A file that is gone copies the pressed text.
 
 Better Paseo never reads a path that names a network share or a Windows device. `\\host\share`,
 `//host/share`, `\??\`, `\\?\` and `\\.\` are refused before the daemon touches the filesystem, for

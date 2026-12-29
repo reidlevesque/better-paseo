@@ -6,11 +6,13 @@ import { codeSurface } from "../host-font-escape";
 import { surfaceProps } from "../view-props";
 import { perfOn, probeMarkdown } from "../../debug/perf";
 import { createBlockCache, splitBlocks, type BlockCache } from "./blocks";
-import { blockKind, lexBlock, warmLexer } from "./lex";
+import type { Links } from "../../vendor/marked";
+import { blockKind, blockReferences, directiveMode, lexBlock, warmLexer, type DirectiveMode } from "./lex";
 import { repairTail } from "./repair";
 import type { RenderContext } from "./render/context";
 import { useLinkServices } from "../use-link-card";
 import { anchorsReplyTranslation } from "./render/first-line";
+import { MentionModalHost } from "./render/mention-span";
 import { MdBlock } from "./render/md-block";
 import { buildStyles, variantMetrics, type MarkdownTextTone, type MarkdownVariant } from "./render/styles";
 import { TextZoomContext, useZoomedTokens } from "../../ui/text-zoom";
@@ -27,6 +29,8 @@ export { MARKDOWN_VARIANTS, type MarkdownTextTone, type MarkdownVariant } from "
 export const TimelineProseContext = createContext(false);
 
 export interface MarkdownViewProps {
+  lineStart?: number;
+  onLocation?(y: number): void;
   text: string;
   /** Interpret structured directives in an assistant reply. */
   codexDirectives?: boolean;
@@ -90,12 +94,14 @@ interface Split {
   blocks: string[];
   /** The tail as drawn; equals the last block unless the reply streams. */
   tail: string;
+  /** Link definitions anywhere in the message. */
+  links: Links;
 }
 
-function split(text: string, cache: BlockCache, streaming: boolean, codex: boolean): Split {
-  const blocks = splitBlocks(text, cache, codex);
+function split(text: string, cache: BlockCache, streaming: boolean, directives: DirectiveMode): Split {
+  const blocks = splitBlocks(text, cache, directives);
   const last = blocks[blocks.length - 1] ?? "";
-  return { blocks, tail: streaming ? repairTail(last) : last };
+  return { blocks, tail: streaming ? repairTail(last) : last, links: cache.links };
 }
 
 /**
@@ -105,6 +111,8 @@ function split(text: string, cache: BlockCache, streaming: boolean, codex: boole
  * the tail re-renders.
  */
 export function MarkdownView({
+  lineStart,
+  onLocation,
   text,
   codexDirectives = false,
   assistantReply = false,
@@ -130,10 +138,13 @@ export function MarkdownView({
 }: MarkdownViewProps) {
   // The phone drawer's pinch zoom, when inside it.
   const tokens = useZoomedTokens(given);
+  // Any assistant reply may carry `::browser-complete`; the rest of the Codex
+  // directive set stays gated on a Codex-family provider.
+  const directives = directiveMode(codexDirectives, assistantReply);
   // One cache per message, owned by this component: never shared with
   // another reply that streams at the same time.
-  const cacheRef = useRef<{ codex: boolean; cache: BlockCache } | null>(null);
-  if (cacheRef.current === null || cacheRef.current.codex !== codexDirectives) cacheRef.current = { codex: codexDirectives, cache: createBlockCache() };
+  const cacheRef = useRef<{ directives: DirectiveMode; cache: BlockCache } | null>(null);
+  if (cacheRef.current === null || cacheRef.current.directives !== directives) cacheRef.current = { directives, cache: createBlockCache() };
   const cache = cacheRef.current.cache;
   // The flip probe compares a view with its own previous parse. `probeId`
   // names the message by timestamp, and several replies can share a
@@ -146,15 +157,15 @@ export function MarkdownView({
   }
   const instance = probeId === undefined ? undefined : instanceRef.current?.instance;
 
-  const { blocks, tail } = useMemo(() => {
-    if (!perfOn()) return split(text, cache, streaming, codexDirectives);
-    let result: Split = { blocks: [], tail: "" };
+  const { blocks, tail, links: definitions } = useMemo(() => {
+    if (!perfOn()) return split(text, cache, streaming, directives);
+    let result: Split = { blocks: [], tail: "", links: {} };
     probeMarkdown(instance, text, (source) => {
-      result = split(source, cache, streaming, codexDirectives);
+      result = split(source, cache, streaming, directives);
       const last = result.blocks.length - 1;
       const kinds = result.blocks.map((raw, index) => ({
         kind: blockKind(
-          index === last ? lexBlock(result.tail, streaming, codexDirectives) : lexBlock(raw, false, codexDirectives),
+          index === last ? lexBlock(result.tail, streaming, directives) : lexBlock(raw, false, directives),
         ),
       }));
       // A tail the repair held back entirely (a lone `#` or `-`) draws
@@ -163,7 +174,7 @@ export function MarkdownView({
       return kinds;
     });
     return result;
-  }, [text, cache, streaming, instance, codexDirectives]);
+  }, [text, cache, streaming, instance, directives]);
 
   // Sizes follow the host's content size (S7 §2.3); the metrics object is
   // cached per input, so the context — and every finished block — stays put
@@ -188,7 +199,7 @@ export function MarkdownView({
       variant,
       collapseCode,
       plainProse,
-      codexDirectives,
+      directives,
       assistantReply,
       blockSelection,
       replyGutter,
@@ -197,7 +208,7 @@ export function MarkdownView({
       renderText,
       links,
     }),
-    [styles, tokens, metrics, variant, collapseCode, plainProse, codexDirectives, assistantReply, blockSelection, replyGutter, onRevealPath, imagePaths, renderText, links],
+    [styles, tokens, metrics, variant, collapseCode, plainProse, directives, assistantReply, blockSelection, replyGutter, onRevealPath, imagePaths, renderText, links],
   );
 
   // A streamed chunk changes the tail and leaves every block before it as it
@@ -208,37 +219,51 @@ export function MarkdownView({
   // must never select the neighbouring paragraphs of a native prose batch.
   const displayBlocks = useMemo(() =>
     blocks.map((block, index) => index === blocks.length - 1 ? tail : block), [blocks, tail]);
+  // `[label]` often has its address at the end of the message, blocks away.
+  const references = useMemo(() =>
+    displayBlocks.map((block) => blockReferences(block, definitions)), [displayBlocks, definitions]);
   const nodes = useMemo(() => {
     const before = drawn.current?.context === context && drawn.current.firstBlock === firstBlock ? drawn.current.blocks : null;
     const last = displayBlocks.length - 1;
     const openingRule = openingRuleMargin !== 0 ? displayBlocks.findIndex((block) => block.trim() !== "") : -1;
     const leadingContent = displayBlocks.findIndex((raw, index) =>
-      lexBlock(raw, streaming && index === last, codexDirectives).some((token) =>
+      lexBlock(raw, streaming && index === last, directives, references[index]).some((token) =>
         token.type !== "space" && token.type !== "def" && token.type !== "hr"));
     const actionIndex = replyProseAction ? displayBlocks.findIndex((raw, index) =>
-      lexBlock(raw, streaming && index === last, codexDirectives).some(anchorsReplyTranslation)) : -1;
+      lexBlock(raw, streaming && index === last, directives, references[index]).some(anchorsReplyTranslation)) : -1;
     const next = displayBlocks.map((raw, index): DrawnBlock => {
       const open = streaming && index === last;
       const ruleMargin = index === openingRule ? openingRuleMargin : 0;
       const replyAction = index === actionIndex ? replyProseAction : undefined;
       const leading = index === leadingContent;
+      const refs = references[index] ?? "";
       const previous = before?.[index];
-      if (previous && previous.raw === raw && previous.open === open && previous.ruleMargin === ruleMargin && previous.replyAction === replyAction && previous.leading === leading) return previous;
+      if (previous && previous.raw === raw && previous.references === refs && previous.open === open && previous.ruleMargin === ruleMargin && previous.replyAction === replyAction && previous.leading === leading) return previous;
       return {
         raw,
+        references: refs,
         open,
         leading,
         ruleMargin,
         replyAction,
         node: (
-          <MdBlock key={`b${index}`} id={`b${index}`} raw={raw} open={open} first={firstBlock && index === 0}
+          <MdBlock key={`b${index}`} id={`b${index}`} raw={raw} references={refs} open={open} first={firstBlock && index === 0}
             leading={leading} openingRuleMargin={ruleMargin} replyAction={replyAction} context={context} />
         ),
       };
     });
     drawn.current = { context, firstBlock, blocks: next };
     return next.map((block) => block.node);
-  }, [displayBlocks, streaming, context, firstBlock, openingRuleMargin, replyProseAction, codexDirectives]);
+  }, [displayBlocks, references, streaming, context, firstBlock, openingRuleMargin, replyProseAction, directives]);
+
+  const location = useMemo(() => {
+    if (!lineStart) return -1;
+    let line = 1;
+    return displayBlocks.findIndex((raw, index) => {
+      line += raw.split("\n").length - 1;
+      return line > lineStart || (index === displayBlocks.length - 1 && line === lineStart);
+    });
+  }, [displayBlocks, lineStart]);
 
   // On web the selection bar is DOM and reads the conversation a selection
   // belongs to from the surface it was made in.
@@ -254,6 +279,10 @@ export function MarkdownView({
     return () => bindSelectionScopeElement(node, null);
   }, [scope]);
 
+  const content = location < 0 ? nodes : nodes.map((node, index) => index !== location ? node : (
+    <View key={"location-" + lineStart} testID="markdown-location"
+      onLayout={(event) => onLocation?.(event.nativeEvent.layout.y)}>{node}</View>
+  ));
   return (
     // The terminal variant sets the whole body in the mono face, so the whole
     // reply is a code surface the host's UI font rule must skip.
@@ -267,13 +296,14 @@ export function MarkdownView({
         !firstBlock && { paddingTop: listContinuation ? metrics.itemGap : metrics.blockGap },
       ]}
     >
-      {nodes}
+      {web ? content : <MentionModalHost>{content}</MentionModalHost>}
     </View>
   );
 }
 
 interface DrawnBlock {
   raw: string;
+  references: string;
   open: boolean;
   leading: boolean;
   ruleMargin: number;

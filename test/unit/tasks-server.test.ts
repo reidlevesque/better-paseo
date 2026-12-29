@@ -36,10 +36,7 @@ async function registerHandlers(host: HostAccess = noHost): Promise<Map<string, 
   const handlers = new Map<string, Handler>();
   const server = {
     registerSettings() {},
-    on() {
-      return () => {};
-    },
-    before() {
+    addHook() {
       return () => {};
     },
     handle(contract: { name: string }, handler: Handler) {
@@ -105,11 +102,94 @@ afterEach(async () => {
 
 describe("Tasks server session tokens subscription", () => {
   // Sharing, change-only sends and the release are `createSessionTokenWatch`'s (session-tokens-server.test.ts).
-  it("refuses a call without a subscriber, as a host before 0.16 would make it", async () => {
-    const handlers = await registerHandlers();
-    const handler = handlers.get("tasks.session-tokens.watch") as unknown as (input: unknown, context: unknown) => void;
-    expect(() => handler({ agentId: "agent-a" }, { paseo: {} })).toThrow(/subscription/);
-    expect(() => handler({ agentId: "agent-a" }, undefined)).toThrow(/subscription/);
+  it("keeps polling the active session after the first scoped token subscriber leaves", async () => {
+    const provider = await import("../../server/tasks/provider-subagents");
+    const { registerTasksServer } = await import("../../server/tasks/register");
+    const handlers = new Map<string, Handler>();
+    let total = 12;
+    const stable = { agents: { ref: () => ({ refresh: async () => ({ agent: { total } }) }) } } as unknown as PaseoApi;
+    const shared = vi.spyOn(provider, "withWorkspaceApi").mockImplementation(async (_caller, run) => run(stable));
+    const stop = registerTasksServer({
+      registerSettings() {},
+      addHook: () => () => {},
+      handle: (contract: { name: string }, handler: Handler) => handlers.set(contract.name, handler),
+    } as never, undefined, undefined, noHost, undefined, {
+      read: async (agent: { total: number }) => ({ total: agent.total, cached: 0 }),
+    } as never);
+    const subscribe = () => {
+      const controller = new AbortController();
+      const push = vi.fn(async () => {});
+      const refresh = vi.fn(async () => {
+        if (controller.signal.aborted) throw new Error("scope closed");
+        return { agent: { total } };
+      });
+      handlers.get("tasks.session-tokens.watch")!({ agentId: "agent-a" }, {
+        account: { permissions: ["daemon.manage", "workspace.read"] },
+        paseo: { agents: { ref: () => ({ refresh }) } }, push, signal: controller.signal,
+      } as never);
+      return { controller, push, refresh };
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const first = subscribe();
+      const second = subscribe();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(second.push).toHaveBeenCalledWith({ tokens: { total: 12, cached: 0 } });
+      first.controller.abort();
+      first.refresh.mockClear();
+      total = 27;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(first.refresh).not.toHaveBeenCalled();
+      expect(second.push).toHaveBeenLastCalledWith({ tokens: { total: 27, cached: 0 } });
+      second.controller.abort();
+    } finally {
+      stop();
+      shared.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks live caller access before replaying a shared token count", async () => {
+    const { registerTasksServer } = await import("../../server/tasks/register");
+    const handlers = new Map<string, Handler>();
+    const server = {
+      registerSettings() {},
+      addHook: () => () => {},
+      handle: (contract: { name: string }, handler: Handler) => handlers.set(contract.name, handler),
+    } as unknown as PluginServerContext;
+    const stop = registerTasksServer(server, undefined, undefined, noHost, undefined, {
+      read: async () => ({ total: 12, cached: 2 }),
+    } as never);
+    const handler = handlers.get("tasks.session-tokens.watch")!;
+    const controller = new AbortController();
+    const subscribe = (refresh: () => Promise<unknown>) => {
+      const push = vi.fn(async () => {});
+      handler({ agentId: "agent-a" }, { account: { permissions: ["daemon.manage", "workspace.read"] },
+        paseo: { agents: { ref: () => ({ refresh }) } }, push, signal: controller.signal } as never);
+      return push;
+    };
+    try {
+      const owner = subscribe(async () => ({ agent: { id: "agent-a" } }));
+      await vi.waitFor(() => expect(owner).toHaveBeenCalledWith({ tokens: { total: 12, cached: 2 } }));
+      const check = vi.fn(async () => null);
+      const denied = subscribe(check);
+      await Promise.resolve();
+      expect(check).toHaveBeenCalledOnce();
+      expect(denied).not.toHaveBeenCalled();
+      const flaky = vi.fn(async () => ({ agent: { id: "agent-a" } })).mockRejectedValueOnce(new Error("temporary failure"));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const retry = subscribe(flaky);
+        await vi.advanceTimersByTimeAsync(5_001);
+        expect(flaky).toHaveBeenCalledTimes(2);
+        expect(retry).toHaveBeenCalledWith({ tokens: { total: 12, cached: 2 } });
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      controller.abort();
+      stop();
+    }
   });
 
   it("sends the figure to a subscriber at once, stops when it leaves, and starts nothing for one already gone", async () => {
@@ -345,6 +425,24 @@ describe("Tasks server stopped record", () => {
 });
 
 describe("Tasks server unarchive RPC", () => {
+  it("checks management access before restoring and uses the caller's workspace", async () => {
+    process.env.PASEO_CLI = await executable(tempRoot);
+    const restore = vi.fn(async () => {});
+    const workspace = { refresh: async () => null, inspectRecovery: async () => ({ kind: "recoverable", action: "unarchive" }), restore };
+    const paseo = { agents: { ref: () => ({ refresh: async () => ({ agent: { cwd: tempRoot, workspaceId: "workspace-a" } }) }) }, workspaces: { ref: () => workspace } };
+    const connect = vi.fn(async () => null);
+    const handlers = await registerHandlers({ available: () => true, connect });
+    const permissions = ["daemon.manage", "workspace.read", "workspace.write"];
+    const run = () => handlers.get("tasks.unarchive")!({ agentId: "agent-a" }, { paseo, account: { permissions } } as never);
+    await expect(run()).rejects.toThrow("workspace.manage");
+    expect(restore).not.toHaveBeenCalled();
+    permissions.push("workspace.manage");
+    execCommand.mockResolvedValueOnce({ stdout: JSON.stringify({ Archived: true }), stderr: "" }).mockResolvedValueOnce({ stdout: "{}", stderr: "" });
+    await expect(run()).resolves.toEqual({ ok: true, error: null });
+    expect(restore).toHaveBeenCalledOnce();
+    expect(connect).not.toHaveBeenCalled();
+  });
+
   it("restores the archived workspace before reloading its agent", async () => {
     process.env.PASEO_CLI = await executable(tempRoot);
     const order: string[] = [];
@@ -831,11 +929,8 @@ describe("Tasks server parent origins", () => {
     const handlers = new Map<string, Handler>();
     const server = {
       registerSettings() {},
-      on(name: string, hook: Hook) {
+      addHook(name: string, hook: Hook) {
         hooks.set(name, hook);
-        return () => {};
-      },
-      before() {
         return () => {};
       },
       handle(contract: { name: string }, handler: Handler) {
@@ -851,12 +946,28 @@ describe("Tasks server parent origins", () => {
     };
     registerTasksServer(server, createStopMarks(join(tempRoot, "tasks-stops.json")), undefined, noHost, createStopMarks(join(tempRoot, "tasks-reads.json")), undefined, watch, createStopMarks(join(tempRoot, "tasks-unreads.json")));
     const paseo = {} as PaseoApi;
-    await hooks.get("agent.archived")!({ agent: { id: "parent" }, archivedAt: "2026-11-05T06:27:39.958Z" }, { paseo });
+    await hooks.get("agent.archive.after")!({ agent: { id: "parent" }, archivedAt: "2026-11-05T06:27:39.958Z" }, { paseo });
     expect(watch.archived).toHaveBeenCalledWith(paseo, "parent", "2026-11-05T06:27:39.958Z");
-    await hooks.get("agent.created")!({ agent: { id: "child", parentAgentId: "parent" } }, { paseo });
+    await hooks.get("agent.create.after")!({ agent: { id: "child", parentAgentId: "parent" } }, { paseo });
     expect(watch.ensure).toHaveBeenCalledWith(paseo);
     await expect(handlers.get("tasks.parent-origins")!({ since: "v1" }, { paseo })).resolves.toEqual({ version: "v2", origins: [{ agentId: "child", parentAgentId: "parent" }] });
     expect(watch.read).toHaveBeenCalledWith(paseo, "v1");
+  });
+
+  it("batches ordinary marks and parent origins without provider marks", async () => {
+    const handlers = await registerHandlers();
+    await invoke(handlers, "tasks.unread", { agentIds: ["agent-a"] });
+    await invoke(handlers, "tasks.read-subagent", { parentAgentId: "parent", id: "a", updatedAt: "2026-11-05T06:27:39.958Z" });
+    const read = (name: string, input = {}) => handlers.get(name)!(input, {} as { paseo: PaseoApi });
+    const origins = await read("tasks.parent-origins") as { version: string };
+    expect(await read("tasks.reads")).toMatchObject({ reads: [{ agentId: expect.any(String) }] });
+    expect(await read("tasks.sync")).toEqual({
+      reads: [],
+      ...await read("tasks.unreads", { agentOnly: true }) as object,
+      origins,
+    });
+    const next = await read("tasks.sync", { originsSince: origins.version });
+    expect(next).toMatchObject({ origins: { origins: null } });
   });
 
   it("gates subagent and parent-origin watches on tasks.enabled and stops them when disabled (#64)", async () => {
@@ -866,7 +977,6 @@ describe("Tasks server parent origins", () => {
     type Hook = (event: unknown, context: { paseo: PaseoApi }) => unknown;
     type SettingsState = { status: "ready"; revision: string; values: { enabled: boolean } } | { status: "invalid"; revision: string; error: string };
     const hooks = new Map<string, Hook>();
-    const befores = new Map<string, Hook>();
     const handlers = new Map<string, Handler>();
     let current: SettingsState = { status: "ready", revision: "1", values: { enabled: false } };
     const listeners = new Set<(state: SettingsState) => void>();
@@ -885,12 +995,8 @@ describe("Tasks server parent origins", () => {
           },
         };
       },
-      on(name: string, hook: Hook) {
+      addHook(name: string, hook: Hook) {
         hooks.set(name, hook);
-        return () => {};
-      },
-      before(name: string, hook: Hook) {
-        befores.set(name, hook);
         return () => {};
       },
       handle(contract: { name: string }, handler: Handler) {
@@ -911,25 +1017,30 @@ describe("Tasks server parent origins", () => {
       read: vi.fn(async () => ({ version: "p1", origins: [] })),
       stop: vi.fn(),
     };
+    const readStore = createStopMarks(join(tempRoot, "tasks-reads.json"));
+    const unreadStore = createStopMarks(join(tempRoot, "tasks-unreads.json"));
     const stop = registerTasksServer(
       server,
       createStopMarks(join(tempRoot, "tasks-stops.json")),
       subagents,
       noHost,
-      createStopMarks(join(tempRoot, "tasks-reads.json")),
+      readStore,
       undefined,
       parentOrigins,
-      createStopMarks(join(tempRoot, "tasks-unreads.json")),
+      unreadStore,
     );
     const paseo = {} as PaseoApi;
     // With tasks.enabled = false, hooks and RPCs must not start either watch.
-    await hooks.get("agent.turn_started")!({ agent: { id: "a1" } }, { paseo });
-    await befores.get("agent.session_open")!({ request: { agentId: "a1", purpose: "interactive", reason: "resume" } }, { paseo });
-    await hooks.get("agent.created")!({ agent: { id: "a2" } }, { paseo });
-    await hooks.get("agent.archived")!({ agent: { id: "a1" }, archivedAt: "2026-12-06T00:00:00.000Z" }, { paseo });
+    await hooks.get("agent.turn.before")!({ agent: { id: "a1" } }, { paseo });
+    await hooks.get("agent.open.before")!({ request: { agentId: "a1", purpose: "interactive", reason: "resume" } }, { paseo });
+    await hooks.get("agent.create.after")!({ agent: { id: "a2" } }, { paseo });
+    await hooks.get("agent.archive.after")!({ agent: { id: "a1" }, archivedAt: "2026-12-06T00:00:00.000Z" }, { paseo });
     await expect(handlers.get("tasks.subagents")!({}, { paseo })).resolves.toEqual({ version: "disabled", subagents: [] });
     await expect(handlers.get("tasks.subagents")!({ since: "disabled" }, { paseo })).resolves.toEqual({ version: "disabled", subagents: null });
     await expect(handlers.get("tasks.parent-origins")!({}, { paseo })).resolves.toEqual({ version: "disabled", origins: [] });
+    await expect(handlers.get("tasks.sync")!({}, { paseo })).resolves.toMatchObject({
+      origins: { version: "disabled", origins: [] },
+    });
     expect(subagents.ensure).not.toHaveBeenCalled();
     expect(subagents.loaded).not.toHaveBeenCalled();
     expect(subagents.read).not.toHaveBeenCalled();
@@ -939,8 +1050,8 @@ describe("Tasks server parent origins", () => {
 
     // Turning tasks.enabled on allows hooks and RPCs to run again.
     emitSettings({ status: "ready", revision: "2", values: { enabled: true } });
-    await hooks.get("agent.turn_started")!({ agent: { id: "a1" } }, { paseo });
-    await befores.get("agent.session_open")!({ request: { agentId: "a1", purpose: "interactive", reason: "resume" } }, { paseo });
+    await hooks.get("agent.turn.before")!({ agent: { id: "a1" } }, { paseo });
+    await hooks.get("agent.open.before")!({ request: { agentId: "a1", purpose: "interactive", reason: "resume" } }, { paseo });
     await expect(handlers.get("tasks.subagents")!({}, { paseo })).resolves.toEqual({ version: "s1", subagents: [] });
     await expect(handlers.get("tasks.parent-origins")!({}, { paseo })).resolves.toEqual({ version: "p1", origins: [] });
     expect(subagents.ensure).toHaveBeenCalledWith(paseo);
@@ -948,6 +1059,35 @@ describe("Tasks server parent origins", () => {
     expect(subagents.read).toHaveBeenCalledTimes(1);
     expect(parentOrigins.ensure).toHaveBeenCalledWith(paseo);
     expect(parentOrigins.read).toHaveBeenCalledTimes(1);
+
+    parentOrigins.ensure.mockClear();
+    await expect(handlers.get("tasks.sync")!({ originsSince: "p0" }, { paseo })).resolves.toMatchObject({
+      origins: { version: "p1", origins: [] },
+    });
+    expect(parentOrigins.ensure).toHaveBeenCalledWith(paseo);
+    expect(parentOrigins.read).toHaveBeenLastCalledWith(undefined, "p0");
+    expect(subagents.read).toHaveBeenCalledTimes(1);
+
+    // One stalled field must not block or clear either of the other two.
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      for (const field of ["reads", "unreads", "origins"] as const) {
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        if (field === "origins") parentOrigins.read.mockImplementationOnce(async () => { await gate; return { version: "p2", origins: [] }; });
+        else vi.spyOn(field === "reads" ? readStore : unreadStore, "list").mockImplementationOnce(async () => { await gate; return []; });
+        const pending = handlers.get("tasks.sync")!({ originsSince: "p0" }, { paseo });
+        await vi.advanceTimersByTimeAsync(2_000);
+        const response = await Promise.race([pending, new Promise((resolve) => setImmediate(() => resolve("blocked")))]);
+        release();
+        expect(response).toEqual({ reads: [], unreads: [], origins: { version: "p1", origins: [] }, [field]: null });
+        expect(error).toHaveBeenCalledWith("[better-paseo] tasks.sync", field, expect.any(Error));
+      }
+    } finally {
+      vi.useRealTimers();
+      error.mockRestore();
+    }
 
     // Turning tasks.enabled back off stops both watches immediately.
     subagents.stop.mockClear();
@@ -984,8 +1124,7 @@ describe("Tasks server parent origins", () => {
             },
           };
         },
-        on(name: string, hook: Hook) { hooks.set(name, hook); return () => {}; },
-        before() { return () => {}; },
+        addHook(name: string, hook: Hook) { hooks.set(name, hook); return () => {}; },
         handle(contract: { name: string }, handler: Handler) { handlers.set(contract.name, handler); },
       } as unknown as PluginServerContext;
       const subagents = { registry: {} as never, ensure: vi.fn(async () => {}), loaded: vi.fn(), read: vi.fn(async () => ({ version: "s1", subagents: [] })), dropParent: vi.fn(), stop: vi.fn() };
@@ -1018,8 +1157,7 @@ describe("Tasks server parent origins", () => {
           if (definition.id !== "tasks") return { read: async () => ({ status: "ready", revision: "1", values: {} }) };
           return { read: () => new Promise<SettingsState>((resolve) => { resolveRead = resolve; }) };
         },
-        on(name: string, hook: Hook) { hooks.set(name, hook); return () => {}; },
-        before() { return () => {}; },
+        addHook(name: string, hook: Hook) { hooks.set(name, hook); return () => {}; },
         handle(contract: { name: string }, handler: Handler) { handlers.set(contract.name, handler); },
       } as unknown as PluginServerContext;
       const subagents = { registry: {} as never, ensure: vi.fn(async () => {}), loaded: vi.fn(), read: vi.fn(async () => ({ version: "s1", subagents: [] })), dropParent: vi.fn(), stop: vi.fn() };
@@ -1027,7 +1165,7 @@ describe("Tasks server parent origins", () => {
       const stop = registerTasksServer(server, createStopMarks(join(tempRoot, "stop-stops.json")), subagents, noHost, createStopMarks(join(tempRoot, "stop-reads.json")), undefined, parentOrigins, createStopMarks(join(tempRoot, "stop-unreads.json")));
       const paseo = {} as PaseoApi;
       const pendingRpc = handlers.get("tasks.subagents")!({}, { paseo });
-      await hooks.get("agent.turn_started")!({ agent: { id: "a1" } }, { paseo });
+      await hooks.get("agent.turn.before")!({ agent: { id: "a1" } }, { paseo });
       stop();
       resolveRead({ status: "ready", revision: "1", values: { enabled: true } });
       await expect(pendingRpc).resolves.toEqual({ version: "disabled", subagents: [] });
@@ -1050,8 +1188,7 @@ describe("Tasks server parent origins", () => {
             },
           };
         },
-        on() { return () => {}; },
-        before() { return () => {}; },
+        addHook() { return () => {}; },
         handle(contract: { name: string }, handler: Handler) { handlers.set(contract.name, handler); },
       } as unknown as PluginServerContext;
       const subagents = { registry: {} as never, ensure: vi.fn(async () => {}), loaded: vi.fn(), read: vi.fn(async () => ({ version: "s1", subagents: [] })), dropParent: vi.fn(), stop: vi.fn() };
@@ -1068,4 +1205,55 @@ describe("Tasks server parent origins", () => {
       stop();
     }
   });
+});
+
+it("shares only board presentation and code with workspace readers", async () => {
+  const { registerTasksServer } = await import("../../server/tasks/register");
+  const handlers = new Map<string, Handler>();
+  const shared: string[] = [];
+  const stop = registerTasksServer({
+    registerSettings: () => ({ read: async () => ({ status: "ready", values: { enabled: true } }) }),
+    addHook: () => () => {},
+    handle(contract: { name: string; permissions?: string[] }, handler: Handler) {
+      handlers.set(contract.name, handler);
+      if (contract.permissions?.includes("workspace.read")) shared.push(contract.name);
+    },
+  } as never);
+  try {
+    expect(shared.sort()).toEqual(["tasks.access", "tasks.access.watch", "tasks.chunk"]);
+    const { tasksChunkRpc, tasksAccessRpc } = await import("../../shared/tasks-rpc");
+    expect(tasksChunkRpc).toMatchObject({ permissions: expect.arrayContaining(["daemon.manage", "workspace.read"]) });
+    expect(tasksAccessRpc).toMatchObject({ permissions: ["workspace.read"] });
+    const access = handlers.get("tasks.access")!;
+    for (const [permissions, expected] of [
+      [["workspace.read"], "read"], [["workspace.read", "workspace.write"], "write"],
+      [["daemon.manage"], "invalid"],
+      [["daemon.manage", "workspace.read"], "read"],
+      [["daemon.manage", "workspace.read", "workspace.write"], "owner"],
+    ] as const) {
+      const result = await access({}, { account: { permissions } } as never);
+      expect(result).toMatchObject(expected === "invalid" ? { status: "invalid" } :
+        { status: "ready", access: expected, scoped: true, values: { enabled: true } });
+    }
+    expect(await access({}, {} as never)).toMatchObject({ access: "owner" });
+    const push = vi.fn(async () => {});
+    for (let index = 0; index < 2; index++) {
+      const connection = new AbortController();
+      await handlers.get("tasks.access.watch")!({}, { account: { id: "fixture" }, signal: connection.signal, push } as never);
+      connection.abort();
+    }
+    expect(push).toHaveBeenCalledTimes(2);
+    const manager = { account: { permissions: ["daemon.manage"] } };
+    for (const name of ["conversation-search", "availability", "session-tokens", "session-tokens.watch", "subagents",
+      "subagent-timeline", "sync", "reads", "unreads", "stopped", "parent-origins", "error-dismissals",
+      "subagent-marks", "subagent-archives", "labels", "project-icons"]) {
+      await expect(async () => handlers.get("tasks." + name)!({}, manager as never)).rejects.toThrow("workspace.read");
+    }
+    const restricted = { account: { permissions: ["daemon.manage", "workspace.read"] } };
+    for (const name of ["tasks.stop", "tasks.read", "tasks.rename", "tasks.unarchive", "tasks.dismiss-error"]) {
+      await expect(handlers.get(name)!({ agentIds: [], agentId: "task" }, restricted as never)).rejects.toThrow("workspace.write");
+    }
+  } finally {
+    stop();
+  }
 });

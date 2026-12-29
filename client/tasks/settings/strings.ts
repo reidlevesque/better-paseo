@@ -1,6 +1,7 @@
 import type { CardField, Density, DoneWindow, LabelLimit, LaneWidth, SidebarCount } from "../../../shared/tasks-settings";
 import type { CardTitleLineCount } from "../device-store";
 import type { TasksLanguage } from "../i18n";
+import { createLocaleRecord, remoteText } from "../../i18n/overlay";
 
 /** The words of the Tasks board's half of the settings page. */
 export interface TasksSettingsStrings {
@@ -59,6 +60,8 @@ export interface TasksSettingsStrings {
   showSubtasks: string;
   showSubtasksHint: string;
   showSubtasksTips: ReadonlyArray<{ label: string; text: string }>;
+  autoCollapseEmptyLanes: string;
+  autoCollapseHint: string;
   showArchived: string;
   showArchivedHint: string;
   showEmptyGroups: string;
@@ -85,8 +88,7 @@ export interface TasksSettingsStrings {
   resetInvalidHint: string;
 }
 
-export const TASKS_SETTINGS_STRINGS: Readonly<Record<TasksLanguage, TasksSettingsStrings>> = {
-  en: {
+const en: TasksSettingsStrings = {
     loading: "Loading the Tasks settings…",
     error: (message) => `The Tasks settings could not be loaded: ${message}`,
     invalid: (message) => `The saved Tasks settings are unusable: ${message}`,
@@ -156,6 +158,8 @@ export const TASKS_SETTINGS_STRINGS: Readonly<Record<TasksLanguage, TasksSetting
     showSubtasks: "Show subtasks",
     showSubtasksTips: [{ label: "Visibility", text: "When off, running, waiting and failed subtasks still show in their lane, unless their parent’s card is there too." }, { label: "Storage", text: "Saved on this device only." }],
     showSubtasksHint: "When off, running, waiting and failed subtasks still show in their lane, unless their parent's card is there too. Saved on this device only.",
+    autoCollapseEmptyLanes: "Auto-collapse empty lanes",
+    autoCollapseHint: "Empty lanes reopen when a task appears. Manually opened lanes collapse after 5 seconds if still empty. Saved on this device only.",
     showArchived: "Show the archived lane",
     showArchivedHint: "Saved on this device only. A lane after Done with archived tasks and those of archived workspaces, in the same time window.",
     showEmptyGroups: "Show all",
@@ -178,8 +182,9 @@ export const TASKS_SETTINGS_STRINGS: Readonly<Record<TasksLanguage, TasksSetting
     resetCancel: "Cancel",
     resetKeep: "Keep the current options",
     resetInvalidHint: "Restoring the defaults replaces the unusable record.",
-  },
-  zh: {
+  };
+
+const zh: TasksSettingsStrings = {
     loading: "正在加载任务看板设置…",
     error: (message) => `任务看板设置加载失败：${message}`,
     invalid: (message) => `已保存的任务看板设置无法使用：${message}`,
@@ -249,6 +254,8 @@ export const TASKS_SETTINGS_STRINGS: Readonly<Record<TasksLanguage, TasksSetting
     showSubtasks: "显示子任务",
     showSubtasksTips: [{ label: "显示范围", text: "关闭后，运行中、待输入和失败的子任务仍会显示，除非父任务在同一泳道。" }, { label: "保存位置", text: "仅保存在当前设备。" }],
     showSubtasksHint: "关闭后，运行中、待输入和失败的子任务仍会显示，除非父任务在同一泳道。仅保存在当前设备。",
+    autoCollapseEmptyLanes: "自动折叠空泳道",
+    autoCollapseHint: "有任务时自动展开。手动展开后，若 5 秒内仍为空则再次折叠。仅保存在当前设备。",
     showArchived: "显示已归档泳道",
     showArchivedHint: "在已完成之后显示归档任务，时间窗口与已完成相同。仅保存在当前设备。",
     showEmptyGroups: "显示全部",
@@ -271,5 +278,16 @@ export const TASKS_SETTINGS_STRINGS: Readonly<Record<TasksLanguage, TasksSetting
     resetCancel: "取消",
     resetKeep: "保留当前选项",
     resetInvalidHint: "恢复默认设置会替换无法使用的记录。",
-  },
-};
+  };
+
+export const TASKS_SETTINGS_STRINGS: Readonly<Record<TasksLanguage, TasksSettingsStrings>> = createLocaleRecord(
+  "tasksSettings",
+  en,
+  zh,
+  (locale) => ({
+    error: (message) => remoteText(locale, "tasksSettings.error", en.error(message), { message }),
+    invalid: (message) => remoteText(locale, "tasksSettings.invalid", en.invalid(message), { message }),
+    saveError: (message) => remoteText(locale, "tasksSettings.saveError", en.saveError(message), { message }),
+    moduleReset: (module) => remoteText(locale, "tasksSettings.moduleReset", en.moduleReset(module), { module }),
+  }),
+);

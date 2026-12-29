@@ -1,3 +1,4 @@
+import { canCarryAcrossConnections } from "./access";
 import { useEffect, useMemo } from "react";
 import { tasksSettingsSchema, type TasksSettings } from "../../../shared/tasks-settings";
 import type { TasksHandle, TasksOptions, TasksSnapshot } from "../data";
@@ -32,7 +33,9 @@ interface HostCarry {
   board?: { key: string; shape: string; data: CarriedBoard };
 }
 
+const connectionCarry = new Map<string, HostCarry>();
 function hosts(): Map<string, HostCarry> {
+  if (!canCarryAcrossConnections()) return connectionCarry;
   const holder = globalThis as Record<string, unknown>;
   const existing = holder[CARRY];
   if (existing instanceof Map) return existing as Map<string, HostCarry>;
@@ -51,8 +54,13 @@ function carried(hostId: string): HostCarry {
   return entry;
 }
 
+export function clearConnectionCarry(): void {
+  connectionCarry.clear();
+}
+
 /** Tests only: what every host carries, gone. */
 export function forgetCarried(): void {
+  clearConnectionCarry();
   delete (globalThis as Record<string, unknown>)[CARRY];
 }
 
@@ -135,5 +143,5 @@ export function useCarriedTasks(hostId: string, options: TasksOptions, live: Tas
   useEffect(() => {
     if (live.ready) carryBoard(hostId, options, live);
   }, [hostId, options, live]);
-  return useMemo(() => (kept ? { ...live, ...kept, ready: true } : live), [kept, live]);
+  return useMemo(() => (kept ? { ...live, ...kept, ready: true, historyBlocked: true } : live), [kept, live]);
 }
