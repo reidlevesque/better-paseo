@@ -5,7 +5,7 @@ import type { Stats } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { updateCheckRpc } from "./shared/update-check";
+import { updateCheckRpc, versionAccessWatch } from "./shared/update-check";
 import { agentUpdatesRpc } from "./shared/agent-updates";
 import { createAgentUpdateCheck } from "./server/agent-updates";
 import { providerFamilyRpc } from "./shared/provider-family-rpc";
@@ -22,6 +22,7 @@ import { LOCALE_PACKS } from "./server/locale-packs";
 import { highlightRpc } from "./shared/highlight-rpc";
 import { replyAttachment } from "./server/image-attachments";
 import { readUploadImage } from "./server/upload-images";
+import { sessionHomes } from "./server/session-home";
 import { readCodexImage } from "./server/codex-image";
 import { imageRpc } from "./shared/image-rpc";
 import { fileStatRpc } from "./shared/file-stat-rpc";
@@ -283,6 +284,8 @@ export default function contribute(hostContext: PluginServerContext) {
   const { server, stop: stopLog } = startServerLog(hostContext, preferences);
   const checkUpdate = createUpdateCheck(undefined, join(pluginDataDir(), "update-check.json"));
   const stopAutomaticUpdateCheck = startAutomaticUpdateCheck(preferences, checkUpdate);
+  // The host closes this subscription on revocation. It carries no settings.
+  server.handle(versionAccessWatch, () => {});
   server.handle(updateCheckRpc, ({ action }) => checkUpdate(action));
   server.handle(providerFamilyRpc, async ({ provider }, { paseo }) => ({ codex: await providerIsCodex(provider, paseo) }));
   const checkAgents = createAgentUpdateCheck();
@@ -292,6 +295,7 @@ export default function contribute(hostContext: PluginServerContext) {
   });
   server.handle(openTerminalRpc, () => openSystemTerminal(updateCommand()));
   // The Tasks board's settings and its stop RPCs.
+  const homes = sessionHomes(server);
   const stopTasksServer = registerTasksServer(server);
   // Timeline translation RPCs and settings.
   registerTimelineTranslation(server);
@@ -503,7 +507,7 @@ export default function contribute(hostContext: PluginServerContext) {
           bytes = await attachment.save(input.importPath, mime, MAX_IMAGE_BYTES);
         }
         const source = upload ? "upload:" : bytes ? "attachment:" : "codex:";
-        bytes ??= await readCodexImage(agent, target, mime, MAX_IMAGE_BYTES, input.imageBatch, input.imageReplyAt, owner.timeline);
+        bytes ??= await readCodexImage(agent, target, mime, MAX_IMAGE_BYTES, input.imageBatch, input.imageReplyAt, owner.timeline, homes);
         if (!bytes) {
           const importPath = await attachment?.offer(mime, MAX_IMAGE_BYTES);
           return importPath ? { ...denied, importPath } : denied;

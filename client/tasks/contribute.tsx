@@ -2,7 +2,7 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { Platform } from "react-native";
 import { tasksAccessRpc, tasksAccessWatch } from "../../shared/tasks-rpc";
 import { clearConnectionCarry } from "./board/carry";
-import { boardRole, ownsBoard, setBoardAccess } from "./board/access";
+import { boardRole, invalidateBoardAccess, ownsBoard, setBoardAccess } from "./board/access";
 import { tasksSettingsSchema } from "../../shared/tasks-settings";
 import { subscribeEnhancerPreferences } from "../preferences";
 import {
@@ -65,6 +65,12 @@ export function contributeTasks(client: PluginClientContext): () => void {
   const startData = () => {
     const chunk = chunkNow();
     if (live && ownsBoard() && chunk && !stopData) stopData = chunk.startTasksData(client);
+  };
+  const retireData = () => {
+    if (stopData) stopData();
+    else chunkNow()?.resetTaskStores();
+    stopData = null;
+    clearConnectionCarry();
   };
   const unsubscribeChunk = subscribeChunk(startData);
   let language = resolveTasksLanguage();
@@ -198,9 +204,7 @@ export function contributeTasks(client: PluginClientContext): () => void {
     const stop = stopAccess;
     stopAccess = null;
     stop?.();
-    stopData?.();
-    stopData = null;
-    clearConnectionCarry();
+    retireData();
     setBoardAccess("pending");
     setTasksEnabled(null);
     // The host closes the subscription on read revocation. With no open
@@ -211,7 +215,11 @@ export function contributeTasks(client: PluginClientContext): () => void {
   }
 
   function watchAccess() {
-    const refresh = () => readAccess(true);
+    const refresh = () => {
+      if (!live) return;
+      invalidateBoardAccess();
+      readAccess(true);
+    };
     const closed = () => { if (stopAccess === handle) failAccess(); };
     const handle = client.subscribe(tasksAccessWatch, {}, refresh, { onClosed: closed });
     stopAccess = handle;
@@ -233,12 +241,9 @@ export function contributeTasks(client: PluginClientContext): () => void {
         const parsed = tasksSettingsSchema.safeParse(result.values);
         if (!parsed.success) return failAccess();
         const changed = boardRole() !== result.access;
-        if (changed && refresh) clearConnectionCarry();
+        if (changed && refresh) retireData();
+        retried = false;
         setBoardAccess(result.access, parsed.data, result.scoped);
-        if (!ownsBoard()) {
-          stopData?.();
-          stopData = null;
-        }
         if (ownsBoard()) startData();
         if (Platform.OS === "web" && !refresh) deviceTasksStore().load(deviceBoardPreferences(parsed.data.board));
         if (changed && refresh) setTasksEnabled(false);
@@ -269,8 +274,7 @@ export function contributeTasks(client: PluginClientContext): () => void {
     setTasksSettingsOpener(null);
     setTasksBoardOpener(null);
     unsubscribeChunk();
-    stopData?.();
-    stopData = null;
+    retireData();
     setChunkClient(null);
   };
 }

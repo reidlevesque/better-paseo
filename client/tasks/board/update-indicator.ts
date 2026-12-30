@@ -3,10 +3,11 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useRpc } from "../../debug/use-rpc";
 import { hasUpdate, updateCheckRpc, type ReleaseDetails, type UpdateCheckState } from "../../../shared/update-check";
 import { hasAgentUpdate } from "../../../shared/agent-updates";
-import { ownsBoard } from "./access";
+import { ownsBoard, subscribeBoardAccess } from "./access";
 import { useAgentUpdates } from "../../agent-updates";
 
 type Available = { version: string; build: number; details?: ReleaseDetails };
+const IDLE_POLL_MS = 5 * 60_000;
 const updates = new Map<string, Available>();
 const dismissed = new Map<string, number>();
 const listeners = new Set<() => void>();
@@ -15,7 +16,8 @@ export function resetUpdateIndicatorsForTests() { updates.clear(); dismissed.cle
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  const unsubscribe = subscribeBoardAccess(listener);
+  return () => { listeners.delete(listener); unsubscribe(); };
 }
 
 function apply(hostId: string, value: Available | undefined) {
@@ -31,6 +33,7 @@ export function dismissRelease(hostId: string, build: number) {
 
 export function usePendingRelease(hostId: string) {
   return useSyncExternalStore(subscribe, () => {
+    if (!ownsBoard()) return undefined;
     const update = updates.get(hostId);
     return update && update.build !== dismissed.get(hostId) ? update : undefined;
   }, () => undefined);
@@ -48,7 +51,7 @@ export function recordPluginUpdate(hostId: string, state: UpdateCheckState) {
 }
 
 export function useKnownPluginUpdate(hostId: string) {
-  return useSyncExternalStore(subscribe, () => updates.has(hostId), () => false);
+  return useSyncExternalStore(subscribe, () => ownsBoard() && updates.has(hostId), () => false);
 }
 
 /** Only the desktop board polls for plugin updates. */
@@ -66,10 +69,10 @@ export function usePluginUpdateIndicator(hostId: string, visible: boolean): bool
         const result = await latest.current({ action: "status" });
         if (!active) return;
         recordPluginUpdate(hostId, result);
-        timer = setTimeout(() => void refresh(), result.state === "checking" ? 2000 : 30_000);
+        timer = setTimeout(() => void refresh(), result.state === "checking" ? 2000 : IDLE_POLL_MS);
       } catch {
         if (!active) return;
-        timer = setTimeout(() => void refresh(), 30_000);
+        timer = setTimeout(() => void refresh(), IDLE_POLL_MS);
       }
     };
     void refresh();

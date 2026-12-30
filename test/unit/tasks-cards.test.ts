@@ -1152,12 +1152,13 @@ describe("TaskCardView rows", () => {
     const rowH = compact ? 48 : 40;
     const viewportH = 8 * rowH;
     const contentH = 13 * rowH;
-    const tree = await render(cardElement(card, {
+    const commits = vi.fn();
+    const tree = await render(React.createElement(React.Profiler, { id: "todo", onRender: commits }, cardElement(card, {
       todo: { completed: 1, total: items.length, items },
       compact,
       todoExpanded: true,
       animated: false,
-    }));
+    })));
     const topFade = () => tree.root.findAll((node) => typeof node.type === "string" && node.props.testID === "task-card-todo-fade-top");
     const bottomFade = () => tree.root.findAll((node) => typeof node.type === "string" && node.props.testID === "task-card-todo-fade-bottom");
     const scroll = () => hostByTestId(tree.root, "task-card-todo-scroll");
@@ -1187,6 +1188,12 @@ describe("TaskCardView rows", () => {
     expect(bottomFade()).toHaveLength(1);
     expect(topFade()[0]!.props.pointerEvents).toBe("none");
     expect(flat(topFade()[0]!.props.style)).toMatchObject({ position: "absolute", top: 0 });
+
+    commits.mockClear();
+    for (const y of [2 * rowH, rowH, 3 * rowH]) {
+      await act(async () => scroll().props.onScroll({ nativeEvent: { contentOffset: { y } } }));
+    }
+    expect(commits).not.toHaveBeenCalled();
 
     // At bottom: only top fade remains.
     await act(async () => scroll().props.onScroll({
@@ -5889,6 +5896,12 @@ describe("TaskCardView chrome", () => {
     const tree = await render(cardElement(card, { compact, theme, language }));
     expect(texts(hostByTestId(tree.root, "task-card-reason"))[0]).toBe(reason);
     expect(texts(hostByTestId(tree.root, "task-card-error-action"))[0]).toContain(action);
+  });
+
+  it("formats a named account's failure with its Claude reason", async () => {
+    const tree = await render(cardElement({ ...sample("sample-done"), lane: "review", status: "failed",
+      provider: "work", errorProvider: "claude", error: "API Error: 529 Overloaded" }));
+    expect(texts(hostByTestId(tree.root, "task-card-reason"))[0]).toBe("Claude 服务暂不可用");
   });
 
   it("does not add a diagnosis to unknown errors or manually stopped cards", async () => {

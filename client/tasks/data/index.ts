@@ -644,6 +644,7 @@ interface ColdTurn {
 }
 
 interface TurnError {
+  claudeInstance?: boolean;
   endedAt: number;
   message: string;
 }
@@ -947,7 +948,7 @@ function hiddenListChanged(previous: TaskCard, card: TaskCard): boolean {
     || previous.subagent?.subtitle !== card.subagent?.subtitle || previous.subagent?.type !== card.subagent?.type
     || was.projectName !== location.projectName || was.workspaceName !== location.workspaceName || was.workspaceTitle !== location.workspaceTitle
     || was.branch !== location.branch || was.folder !== location.folder
-    || previous.error !== card.error || previous.children.length !== card.children.length
+    || previous.error !== card.error || previous.errorProvider !== card.errorProvider || previous.children.length !== card.children.length
     || previous.labels.length !== card.labels.length
     || previous.labels.some((label, index) => label.name !== card.labels[index]?.name || label.color !== card.labels[index]?.color);
 }
@@ -1108,10 +1109,12 @@ export function withRecordedCost(usage: TaskUsage | null, cost: number | undefin
  * turn, or the agent working again, drops it.
  */
 export function withTurnError(card: TaskCard, turnError: TurnError | undefined): TaskCard {
-  if (!turnError || card.status === "failed" || (card.lane !== "done" && card.lane !== "review")) return card;
+  if (!turnError || (card.lane !== "done" && card.lane !== "review")) return card;
   const prompted = card.timing.lastUserMessageAt ? Date.parse(card.timing.lastUserMessageAt) : Number.NaN;
   if (turnError.endedAt < prompted) return card;
-  return { ...card, lane: "review", status: "failed", error: turnError.message };
+  if (card.status === "failed") return turnError.claudeInstance ? { ...card, errorProvider: "claude" } : card;
+  return { ...card, lane: "review", status: "failed", error: turnError.message,
+    ...(turnError.claudeInstance ? { errorProvider: "claude" } : {}) };
 }
 
 /**
@@ -1218,6 +1221,7 @@ function shallowCardEqual(left: TaskCard | undefined, right: TaskCard): boolean 
     left.modeLabel === right.modeLabel &&
     left.scheduled === right.scheduled &&
     left.error === right.error &&
+    left.errorProvider === right.errorProvider &&
     left.errorOccurredAt === right.errorOccurredAt &&
     left.stoppedManually === right.stoppedManually &&
     left.waitingOnSubtasks === right.waitingOnSubtasks &&
@@ -3663,7 +3667,7 @@ function createStore(api: PaseoApi): TaskStore {
       const backfills = new Map<string, ColdTurn>();
       const coldAgents = new Set(batch.filter((id) => {
         const agent = entries.get(id)?.agent;
-        if (agent?.provider !== "claude" && agent?.provider !== "antigravity") return false;
+        if (!agent) return false;
         if (!canAutoReadTimeline(agent)) return true;
         const coldTurn = coldTurns.get(id);
         if (coldTurn && !coldTurn.attempted) {
@@ -3700,15 +3704,16 @@ function createStore(api: PaseoApi): TaskStore {
             // Antigravity can stop at the limit with any usage, including none.
             const mayNeedTail = !turn.error && (agent?.provider === "antigravity" ||
               (turn.tokens?.inputTokens === 0 && turn.tokens.outputTokens === 0));
-            const coldRead = coldAgents.has(turn.agentId) && mayNeedTail;
+            const readsTail = agent?.provider === "claude" || agent?.provider === "antigravity" || turn.claudeInstance;
+            const coldRead = readsTail && coldAgents.has(turn.agentId) && mayNeedTail;
             const backfill = backfills.get(turn.agentId);
             const unconfirmed = mayNeedTail && backfill?.endedAt === turn.endedAt;
             if (unconfirmed) retryBackfill(turn.agentId, backfill, true);
             const errorChanged = turn.error
-              ? knownError?.message !== turn.error || knownError.endedAt !== turn.endedAt
+              ? knownError?.message !== turn.error || knownError.endedAt !== turn.endedAt || knownError.claudeInstance !== turn.claudeInstance
               : knownError !== undefined && (knownError.endedAt < turn.endedAt || !coldRead && !unconfirmed && knownError.endedAt === turn.endedAt);
             if (errorChanged) {
-              if (turn.error) turnErrors.set(turn.agentId, { endedAt: turn.endedAt, message: turn.error });
+              if (turn.error) turnErrors.set(turn.agentId, { endedAt: turn.endedAt, message: turn.error, claudeInstance: turn.claudeInstance });
               else turnErrors.delete(turn.agentId);
             }
             const costChanged = turn.totalCostUsd !== undefined && turnCosts.get(turn.agentId) !== turn.totalCostUsd;
@@ -3748,6 +3753,7 @@ function createStore(api: PaseoApi): TaskStore {
    * a read schedules the next poll.
    */
   let unsupportedSync: TasksSyncLoader | null = null;
+  let syncDisconnected = false;
   let agentMarksDueAt = Number.POSITIVE_INFINITY;
   function scheduleAgentMarks(delay: number) {
     if (!local || consumers === 0 || !(tasksSyncLoader || readMarksLoader || unreadMarksLoader || parentOriginsLoader)) return;
@@ -3776,6 +3782,11 @@ function createStore(api: PaseoApi): TaskStore {
           result = await sync({ originsSince: originsVersion });
         } catch (error) {
           if (run !== generation || sync !== tasksSyncLoader) return;
+          if (isTransientConnectionLoss(error) || /^Connection timed out\b/.test(error instanceof Error ? error.message : String(error))) {
+            if (!syncDisconnected) console.warn("[better-paseo] tasks.sync disconnected");
+            syncDisconnected = true;
+            return;
+          }
           // Only an absent method identifies a legacy server. Retry other failures next poll.
           if (!/does not contribute RPC tasks\.sync\b|unknown RPC (?:method: )?tasks\.sync\b/i.test(String(error))) {
             console.error("[better-paseo] tasks.sync", error);
@@ -3786,6 +3797,7 @@ function createStore(api: PaseoApi): TaskStore {
           return;
         }
         if (run !== generation || sync !== tasksSyncLoader) return;
+        syncDisconnected = false;
         batchUpdates(() => {
           applyAgentMarks(read, result.reads, unread, result.unreads, "agent");
           if (result.origins) applyOrigins(result.origins);
@@ -5377,6 +5389,7 @@ function createStore(api: PaseoApi): TaskStore {
     agentMarksTimer = null;
     agentMarksDueAt = Number.POSITIVE_INFINITY;
     agentMarksReadingRun = null;
+    syncDisconnected = false;
     subagentMarksInitialized = false;
 
     subagentsByParent.clear();

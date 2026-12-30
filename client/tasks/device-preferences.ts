@@ -11,14 +11,43 @@ interface NativeStorage {
 }
 
 /** Use the same host-linked AsyncStorage module as the appearance reader, without a package import. */
-function nativeStorage(): NativeStorage {
-  const storage = (TurboModuleRegistry.get("RNCAsyncStorage") ?? NativeModules.RNCAsyncStorage) as NativeStorage | null;
-  if (!storage?.multiGet) throw new Error("Device storage is unavailable");
-  return storage;
+function nativeStorage(): NativeStorage | null {
+  let failure = false;
+  let turbo: NativeStorage | null = null;
+  try {
+    turbo = (TurboModuleRegistry?.get?.("RNCAsyncStorage") ?? null) as NativeStorage | null;
+  } catch {
+    failure = true;
+  }
+  if (typeof turbo?.multiGet === "function") return turbo;
+  if (turbo !== null) failure = true;
+
+  let legacy: NativeStorage | null = null;
+  try {
+    legacy = (NativeModules?.RNCAsyncStorage ?? null) as NativeStorage | null;
+  } catch {
+    failure = true;
+  }
+  if (typeof legacy?.multiGet === "function") return legacy;
+  if (legacy !== null) failure = true;
+
+  if (failure) throw new Error("Could not read device Tasks preferences");
+  return null;
 }
 
-function readNative(key: string): Promise<string | null> {
-  return new Promise((resolve, reject) => nativeStorage().multiGet([key], (errors, values) => errors?.length ? reject(new Error("Could not read device Tasks preferences")) : resolve(values?.[0]?.[1] ?? null)));
+async function readNative(key: string): Promise<string | null> {
+  const storage = nativeStorage();
+  // Hosts without RNCAsyncStorage (for example the experimental macOS GPUI client) have no legacy record to import.
+  if (!storage) return null;
+  return new Promise((resolve, reject) => {
+    try {
+      storage.multiGet([key], (errors, values) =>
+        errors?.length ? reject(new Error("Could not read device Tasks preferences")) : resolve(values?.[0]?.[1] ?? null),
+      );
+    } catch {
+      reject(new Error("Could not read device Tasks preferences"));
+    }
+  });
 }
 
 /**

@@ -7,7 +7,7 @@ import { SidebarFilePanel } from "../../details/file-preview";
 import { TranslationSettingsParentCloseContext } from "../../translation/navigation";
 import { UPDATE_INDICATOR_COLOR } from "../../ui/update-indicator";
 import { HoverControl } from "../hover-control";
-import React, { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import React, { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import {
   Animated,
   Platform,
@@ -30,6 +30,7 @@ import { ActionPressable } from "../cards/action-pressable";
 import { LANE_STATUS, hostKeyOf, isHistoryLane, readKey, remoteCard, searchMessageKey, taskKey, turnRunning, type TaskHost, type LaneId, type LaneModel, type TaskCard } from "../model";
 
 
+import { createFlag, type Flag } from "../../ui/flag";
 import { useReducedMotion } from "../../ui/use-reduced-motion";
 import { holdHostGestures } from "../../ui/hold-host-gestures";
 import { findHostHorizontalScroll } from "../../ui/host-horizontal-scroll";
@@ -1047,10 +1048,10 @@ const PhoneLane = memo(function PhoneLane(props: {
   const [restoring, setRestoring] = useState(() => Platform.OS === "ios" && initialOffset > 0);
   const restoreSent = useRef(false);
   const offset = useRef(initialOffset);
-  const [atBottom, setAtBottom] = useState(false);
+  const [atBottom] = useState(createFlag);
   const updateEdges = (y: number, height: number, viewport: number) => {
     offset.current = y;
-    setAtBottom(y + viewport >= height - 1);
+    atBottom.set(y + viewport >= height - 1);
   };
   const reduced = useReducedMotion();
   const colors = theme.colors;
@@ -1161,6 +1162,17 @@ const PhoneLane = memo(function PhoneLane(props: {
         if (restoring) setRestoring(false);
         updateEdges(contentOffset.y, contentSize.height, layoutMeasurement.height);
       }}
+      onScrollEndDrag={(event) => {
+        const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+        if (isNative()) rememberPhoneLaneOffset(board.hostId, lane.id, contentOffset.y);
+        updateEdges(contentOffset.y, contentSize.height, layoutMeasurement.height);
+      }}
+      onMomentumScrollEnd={(event) => {
+        const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+        if (isNative()) rememberPhoneLaneOffset(board.hostId, lane.id, contentOffset.y);
+        updateEdges(contentOffset.y, contentSize.height, layoutMeasurement.height);
+      }}
+      // VirtualizedList schedules its render window from the same events.
       scrollEventThrottle={16}
       refreshing={refreshing}
       refreshControl={Platform.OS === "android" ? (
@@ -1182,9 +1194,10 @@ const PhoneLane = memo(function PhoneLane(props: {
       renderItem={renderItem}
       ItemSeparatorComponent={Separator}
       contentContainerStyle={{ paddingTop: 12, paddingHorizontal: 12, paddingBottom: endSpace }}
-      initialNumToRender={6}
-      maxToRenderPerBatch={6}
-      windowSize={7}
+      initialNumToRender={props.active === false ? 4 : 6}
+      maxToRenderPerBatch={isNative() ? (props.active === false ? 2 : 3) : 6}
+      updateCellsBatchingPeriod={isNative() ? 30 : 50}
+      windowSize={isNative() && props.active === false ? 3 : 7}
       onScrollToIndexFailed={({ index, averageItemLength, highestMeasuredFrameIndex }) => {
         if (scrollTimer.current !== null) clearTimeout(scrollTimer.current);
         scrollTimer.current = null;
@@ -1258,15 +1271,26 @@ const PhoneLane = memo(function PhoneLane(props: {
     />
     {scrollActions ? (
       <View testID="phone-scroll-actions" style={{ position: "absolute", right: 12, bottom: SCROLL_ACTION.bottom + bottomInset }}>
-        {!atBottom ? <ActionPressable motion pressedScale={isNative() ? 1.1 : 1.03} testID="phone-scroll-bottom" accessibilityRole="button" accessibilityLabel={loadedEnd ? strings.scrollLoadedEnd : strings.scrollBottom} onPress={() => {
+        <ScrollBottomButton atBottom={atBottom} accessibilityLabel={loadedEnd ? strings.scrollLoadedEnd : strings.scrollBottom} colors={colors} onPress={() => {
           cancelScroll();
           if (count === 0) return;
           listRef.current?.scrollToOffset({ offset: Math.max(0, contentHeight.current + endSpace - viewportHeight), animated: !reduced });
-        }} style={{ width: SCROLL_ACTION.size, height: SCROLL_ACTION.size, borderRadius: SCROLL_ACTION.size / 2, borderWidth: HAIRLINE, borderColor: colors.border, backgroundColor: colors.surface0, alignItems: "center", justifyContent: "center", ...(Platform.OS === "web" ? { boxShadow: "0 3px 10px rgba(0, 0, 0, 0.2)" } : { elevation: 8, shadowColor: "#000", shadowOpacity: 0.3, shadowRadius: 8, shadowOffset: { width: 0, height: 4 } }) }}>
-          <Icon name="ArrowDownToLine" size={22} color={colors.foreground} />
-        </ActionPressable> : null}
+        }} />
       </View>
     ) : null}
     </View>
   );
 });
+
+/** Only the shortcut follows the bottom edge. Its list keeps its mounted cells. */
+function ScrollBottomButton({ atBottom, accessibilityLabel, colors, onPress }: {
+  atBottom: Flag;
+  accessibilityLabel: string;
+  colors: PluginTheme["colors"];
+  onPress(): void;
+}) {
+  if (useSyncExternalStore(atBottom.subscribe, atBottom.get, atBottom.get)) return null;
+  return <ActionPressable motion pressedScale={isNative() ? 1.1 : 1.03} testID="phone-scroll-bottom" accessibilityRole="button" accessibilityLabel={accessibilityLabel} onPress={onPress} style={{ width: SCROLL_ACTION.size, height: SCROLL_ACTION.size, borderRadius: SCROLL_ACTION.size / 2, borderWidth: HAIRLINE, borderColor: colors.border, backgroundColor: colors.surface0, alignItems: "center", justifyContent: "center", ...(Platform.OS === "web" ? { boxShadow: "0 3px 10px rgba(0, 0, 0, 0.2)" } : { elevation: 8, shadowColor: "#000", shadowOpacity: 0.3, shadowRadius: 8, shadowOffset: { width: 0, height: 4 } }) }}>
+    <Icon name="ArrowDownToLine" size={22} color={colors.foreground} />
+  </ActionPressable>;
+}

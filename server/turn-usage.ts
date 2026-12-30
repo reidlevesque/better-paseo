@@ -1,5 +1,5 @@
 import { projectlessAgent, requireTaskRead } from "./tasks/access";
-import { sessionHomes } from "./session-home";
+import { providerFamily, sessionHomes } from "./session-home";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PaseoAgentTimelineHandle } from "./paseo-types";
@@ -135,6 +135,13 @@ export function registerTurnUsageServer(
   now = () => Date.now(),
   sessionModels: SessionModelReader = createSessionModelReader(sessionHomes(server)),
 ): void {
+  const homes = sessionHomes(server);
+  function namedProvider(provider: string) {
+    return provider !== "claude" && provider !== "codex" && provider !== "antigravity";
+  }
+  async function isClaudeInstance(provider: string) {
+    return providerFamily(provider, await homes.providers?.()) === "claude";
+  }
   const starts = new Map<string, TurnStartSnapshot>();
   /** Each agent's turn end still being recorded, so `turns.last` and `turns.usage` wait for it. */
   const ending = new Map<string, Promise<void>>();
@@ -173,14 +180,19 @@ export function registerTurnUsageServer(
       if (startEntry?.ready) await startEntry.ready;
       const startedAt = startEntry?.at;
       let items: readonly TurnItem[] = timeline ?? [];
-      if ((agent.provider === "claude" || agent.provider === "antigravity") && outcome.kind === "completed" && items.length === 0) {
+      let claudeInstance = false;
+      if (outcome.kind === "completed" || outcome.kind === "failed") {
         try {
-          if (paseo) items = await readTurnTail((await workspaceApi(paseo)).agents.ref(agent.id).timeline, turnId);
+          if (namedProvider(agent.provider)) claudeInstance = await isClaudeInstance(agent.provider);
+          if (outcome.kind === "completed" && paseo && !items.length &&
+              (claudeInstance || agent.provider === "claude" || agent.provider === "antigravity")) {
+            items = await readTurnTail((await workspaceApi(paseo)).agents.ref(agent.id).timeline, turnId);
+          }
         } catch {
           // A failed timeline read costs error detection, never the turn record.
         }
       }
-      const error = turnError(agent.provider, outcome, items);
+      const error = turnError(claudeInstance ? "claude" : agent.provider, outcome, items);
       let usage: RecordedTurn["usage"];
       let model = startEntry?.model;
       let thinkingOptionId = startEntry?.thinkingOptionId;
@@ -205,6 +217,7 @@ export function registerTurnUsageServer(
         ...(startedAt !== undefined && startedAt <= endedAt ? { startedAt } : {}),
         endedAt,
         ...(usage ? { usage } : {}),
+        ...(claudeInstance ? { claudeInstance: true } : {}),
         ...(model !== undefined ? { model } : {}),
         ...(thinkingOptionId !== undefined ? { thinkingOptionId } : {}),
         ...(error !== undefined ? { error } : {}),
@@ -240,6 +253,7 @@ export function registerTurnUsageServer(
   server.handle(lastTurnsRpc, async ({ agentIds }, context) => {
     const scoped = requireTaskRead(context);
     const { paseo } = context;
+    let claudeNames: Promise<Set<string>> | undefined;
     const turns = await Promise.all([...new Set(agentIds)].map(async (agentId): Promise<LastTurn | null> => {
       await ending.get(agentId);
       const turns = await ledger.read(agentId);
@@ -252,15 +266,33 @@ export function registerTurnUsageServer(
         if (turn.usage?.totalCostUsd !== undefined && (!lastCosted || turn.endedAt >= lastCosted.endedAt)) lastCosted = turn;
       }
       let error = last?.error;
+      let claudeInstance = last?.claudeInstance ?? false;
       // Older ACP turns may end on a quota reply after billable work or with no usage at all.
       const zeroUsage = last?.usage?.inputTokens === 0 && last.usage.outputTokens === 0;
+      // Old failures and turns recorded during a config outage lack the family.
+      // Read the configuration once per batch and never replace a recorded error.
+      if (error && !claudeInstance && homes.providers) {
+        try {
+          const names = await (claudeNames ??= homes.providers().then((providers) =>
+            new Set(Object.keys(providers).filter((id) => namedProvider(id) && providerFamily(id, providers) === "claude"))));
+          if (names.size) {
+            const snapshot = scoped ? current ?? (await projectlessAgent(paseo, agentId)).source
+              : await (await workspaceApi(paseo)).agents.ref(agentId).refresh();
+            if (snapshot) claudeInstance = names.has(snapshot.agent.provider);
+          }
+        } catch {
+          // Keep the original error when its provider is unavailable.
+        }
+      }
       if (last && !error && (zeroUsage || last.turnId.startsWith("acp:"))) {
         try {
           const extra = scoped && !current ? await projectlessAgent(paseo, agentId) : null;
           const api = scoped ? extra?.api ?? paseo : await workspaceApi(paseo);
           const source = api.agents.ref(agentId);
           const snapshot = scoped ? current ?? extra?.source : await source.refresh();
-          const provider = snapshot?.agent.provider;
+          const id = snapshot?.agent.provider;
+          if (id && namedProvider(id) && !claudeInstance) claudeInstance = await isClaudeInstance(id);
+          const provider = claudeInstance ? "claude" : id;
           if (snapshot && (provider === "antigravity" || (provider === "claude" && zeroUsage)) && canAutoReadTimeline(snapshot.agent)) {
             error = turnError(provider, { kind: "completed" }, await readTurnTail(source.timeline, last.turnId));
           }
@@ -278,6 +310,7 @@ export function registerTurnUsageServer(
             ...(last.startedAt !== undefined ? { startedAt: last.startedAt } : {}),
             endedAt: last.endedAt,
             ...(tokens && !error ? { tokens } : {}),
+            ...(claudeInstance ? { claudeInstance: true } : {}),
             ...(error !== undefined ? { error } : {}),
             ...(cost !== undefined ? { totalCostUsd: cost } : {}),
           }

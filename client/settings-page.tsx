@@ -1,18 +1,19 @@
 import { useHomeDirectory } from "./state/home-directory";
 import { UPDATE_INDICATOR_COLOR } from "./ui/update-indicator";
 import { useRpc } from "./debug/use-rpc";
-import { updateCheckRpc } from "../shared/update-check";
+import { hasUpdate, updateCheckRpc, versionAccessWatch } from "../shared/update-check";
 import { hasAgentUpdate, type AgentUpdate } from "../shared/agent-updates";
 import { TimelineTranslationSettings } from "./translation/settings";
 import { clearTranslationSettingsTarget, translationSettingsTarget } from "./translation/navigation";
 import { useAgentUpdates } from "./agent-updates";
-import { recordPluginUpdate, useKnownPluginUpdate } from "./tasks/board/update-indicator";
+import { recordPluginUpdate } from "./tasks/board/update-indicator";
+import { subscribeBoardAccess } from "./tasks/board/access";
 import { openTerminalRpc, updateCommand } from "../shared/open-terminal";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type ViewStyle } from "react-native";
 import { copyText, Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { DETAILS_ZOOM_DEFAULT, DETAILS_ZOOM_MIN, DETAILS_ZOOM_MAX, DETAILS_ZOOM_STEP, PASS_THROUGH_TOOLS_MAX_LENGTH, clampDetailsZoom } from "../shared/preferences-settings";
-import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { useSubscription, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { codeSurface, itemRootFont } from "./components/host-font-escape";
 import { radiusV2, space, buildThemeTokens, inlineCodeColor, type ExtendedThemeTokens } from "./components/theme-tokens";
 import { ensureEmbeddedFonts } from "./components/embed-fonts";
@@ -611,43 +612,53 @@ function useInstalledFileOpenApps(): readonly FileOpenApp[] | null {
 
 function useVersionCheck(hostId: string) {
   const check = useRpc(updateCheckRpc);
+  const [attempt, setAttempt] = useState(0);
+  const { status } = useSubscription(versionAccessWatch, { attempt }, () => {});
+  const live = status === "live";
   const [state, setState] = useState<Awaited<ReturnType<typeof check>> | { state: "starting" }>({ state: "idle" });
-  const started = useRef(false);
-  useEffect(() => {
-    let active = true;
-    void check({ action: "status" }).then((result) => {
-      if (!active || started.current) return;
-      recordPluginUpdate(hostId, result);
-      setState(result);
-    }).catch(() => { if (active && !started.current) setState({ state: "failed" }); });
-    return () => { active = false; };
-  }, [check, hostId]);
-  useEffect(() => {
-    if (state.state === "starting") return;
-    let active = true;
-    const timer = setTimeout(() => {
-      void check({ action: "status" }).then((result) => {
-        if (active) { recordPluginUpdate(hostId, result); setState(result); }
-      }).catch(() => { if (active) setState({ state: "failed" }); });
-    }, state.state === "checking" ? 2000 : 30_000);
-    return () => { active = false; clearTimeout(timer); };
-  }, [check, state, hostId]);
-  async function run() {
-    started.current = true;
-    setState({ state: "starting" });
+  const request = useRef(0);
+  const load = React.useCallback(async (action: "status" | "check" | "retry") => {
+    const id = ++request.current;
     try {
-      if (state.state === "failed") {
-        const previous = await check({ action: "status" });
-        if (previous.state === "checking" || previous.state === "done") {
-          recordPluginUpdate(hostId, previous);
-          return setState(previous);
-        }
+      let result = await check({ action: action === "retry" ? "status" : action });
+      if (id !== request.current) return;
+      if (action === "retry" && result.state !== "checking" && result.state !== "done") {
+        result = await check({ action: "check" });
+        if (id !== request.current) return;
       }
-      const result = await check({ action: "check" });
       recordPluginUpdate(hostId, result);
       setState(result);
+    } catch {
+      if (id === request.current) setState({ state: "failed" });
     }
-    catch { setState({ state: "failed" }); }
+  }, [check, hostId]);
+  React.useLayoutEffect(() => {
+    if (!live) {
+      setState((previous) => previous.state === "idle" && status === "connecting" ? previous : { state: "failed" });
+      return;
+    }
+    setState({ state: "idle" });
+    void load("status");
+    return () => { request.current++; };
+  }, [live, status, load]);
+  useEffect(() => {
+    if (status === "connecting" || live) return;
+    // Workspace readers can get an earlier hint. Managers without workspace
+    // access can only retry once the host has closed the subscription.
+    const retry = () => setAttempt((value) => value + 1);
+    const unsubscribe = subscribeBoardAccess((phase) => { if (phase === "invalidated") retry(); });
+    const timer = setTimeout(retry, 15_000);
+    return () => { unsubscribe(); clearTimeout(timer); };
+  }, [status, live, attempt]);
+  useEffect(() => {
+    if (!live || state.state === "starting") return;
+    const timer = setTimeout(() => void load("status"), state.state === "checking" ? 2000 : 30_000);
+    return () => clearTimeout(timer);
+  }, [load, state, live]);
+  function run() {
+    if (!live) return setAttempt((value) => value + 1);
+    setState({ state: "starting" });
+    return load(state.state === "failed" ? "retry" : "check");
   }
   return { state, run };
 }
@@ -774,13 +785,13 @@ function AgentVersionSection({ look, agents, host }: { look: PageLook; agents: R
   </View>;
 }
 
-function VersionSection({ look, language, version, performanceLog, autoUpdateCheck, native, agents, host, knownUpdate }: { look: PageLook; language: SupportedLocale; version: ReturnType<typeof useVersionCheck>; performanceLog: boolean; autoUpdateCheck: boolean; native: boolean; agents: ReturnType<typeof useAgentUpdates>; host: PluginSurfaceProps["host"]; knownUpdate: boolean }) {
+function VersionSection({ look, language, version, performanceLog, autoUpdateCheck, native, agents, host }: { look: PageLook; language: SupportedLocale; version: ReturnType<typeof useVersionCheck>; performanceLog: boolean; autoUpdateCheck: boolean; native: boolean; agents: ReturnType<typeof useAgentUpdates>; host: PluginSurfaceProps["host"] }) {
   const { state, run } = version;
   const { copied, copy } = useCopy();
   const openTerminal = useRpc(openTerminalRpc);
   const [terminalStatus, setTerminalStatus] = useState<"idle" | "opening" | "opened" | "unsupported" | "failed" | "copyFailed">("idle");
   const t = look.t;
-  const updateAvailable = knownUpdate;
+  const updateAvailable = state.state === "done" && !state.matches && hasUpdate(state);
   const orderUnknown = state.state === "done" && !state.matches && (state.versions.status === "unavailable" || state.versions.current === null || state.versions.latest === null || state.versions.currentBuild === null || state.versions.latestBuild === null);
   const command = state.state === "done" ? updateCommand() : "";
   async function goToUpdate() {
@@ -851,7 +862,6 @@ export function BetterPaseoSettingsPage({ theme, layout, host }: PluginSurfacePr
   const [translationTarget] = useState(translationSettingsTarget);
   useEffect(() => { if (translationTarget) clearTranslationSettingsTarget(); }, [translationTarget]);
   const version = useVersionCheck(host.id);
-  const knownUpdate = useKnownPluginUpdate(host.id);
   const agents = useAgentUpdates(host.id);
   const updateAvailable = hasAgentUpdate(agents.state);
   // The settings screen reads (and, through the store, saves) the daemon
@@ -1580,7 +1590,7 @@ export function BetterPaseoSettingsPage({ theme, layout, host }: PluginSurfacePr
 
       {tab === "display" && translationTarget ? <TimelineTranslationSettings look={look} /> : null}
       {tab === "version" ? (
-        <VersionSection key={host.id} look={look} language={activeUiLocale} version={version} performanceLog={preferences.performanceLog} autoUpdateCheck={preferences.autoUpdateCheck} native={native} agents={agents} host={host} knownUpdate={knownUpdate} />
+        <VersionSection key={host.id} look={look} language={activeUiLocale} version={version} performanceLog={preferences.performanceLog} autoUpdateCheck={preferences.autoUpdateCheck} native={native} agents={agents} host={host} />
       ) : tab === "tasks" ? (
         <TasksSettingsPanel look={look} theme={theme} side={side} hostId={host?.id} layout={{ compact, platform }} />
       ) : side ? (

@@ -158,6 +158,31 @@ describe("helper restrictions per provider", () => {
     expect(helperRestrictionsFor("x", undefined)).toEqual({ supported: false });
   });
 
+  it("restricts named Claude and Codex helpers using their own provider settings", async () => {
+    const providers = {
+      "writing": { extends: "claude" },
+      "coding": { extends: "codex", instanceSettings: { codexHome: { mode: "custom", path: "/work/coding" } } },
+    };
+    const paseo = { config: { get: async () => ({ config: { providers } }) } } as unknown as PaseoApi;
+    expect(await resolveHelperRestrictions(paseo, "writing", MODES.claude)).toEqual(helperRestrictionsFor("claude", MODES.claude));
+    const read = vi.fn(async () => "[mcp_servers.test]\ncommand = 'fixture'");
+    expect(await resolveHelperRestrictions(paseo, "coding", MODES.codex, read)).toMatchObject({
+      mcpServers: { test: { command: "/usr/bin/false" } },
+    });
+    expect(read).toHaveBeenCalledWith("/work/coding");
+  });
+
+  it("refuses helpers when the instance or its home cannot be resolved", async () => {
+    const providers = { work: { extends: "codex", instanceSettings: { codexHome: { mode: "custom", path: "" } } } };
+    const get = vi.fn(async () => ({ config: { providers } }));
+    const paseo = { config: { get } } as unknown as PaseoApi;
+    const read = vi.fn();
+    expect(await resolveHelperRestrictions(paseo, "work", MODES.codex, read)).toEqual({ supported: false });
+    get.mockRejectedValueOnce(new Error("offline"));
+    expect(await resolveHelperRestrictions(paseo, "work", MODES.codex, read)).toEqual({ supported: false });
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it("reads modes only when the snapshot does not list them", async () => {
     const listModes = vi.fn(async () => ({ error: null, modes: MODES.omp }));
     const paseo = { providers: { listModes } } as unknown as PaseoApi;
