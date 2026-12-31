@@ -892,14 +892,14 @@ it.each(["en", "zh"] as const)("renders %s release notes as Markdown grouped by 
   vi.unstubAllGlobals();
 });
 
-it.each([["native-mac", 90], [undefined, 20]] as const)("reserves the release title inset for %s chrome", async (windowChromeMode, inset) => {
-  vi.stubGlobal("paseoDesktop", windowChromeMode ? { windowChromeMode } : undefined);
+it("centers the release panel title and keeps a separate close target", async () => {
   const r = await renderNotes("en", "web");
   act(() => byTestID(r, "release-details-1.7.0")[0]!.props.onPress());
   const title = r.root.findAll(node => typeof node.type === "string" && node.props.testID === "release-window-title")[0]!;
   let header = title.parent;
-  while (header && header.props.style?.paddingLeft === undefined) header = header.parent;
-  expect(header?.props.style.paddingLeft).toBe(inset);
+  while (header && header.props.style?.paddingHorizontal === undefined) header = header.parent;
+  expect(header?.props.style).toMatchObject({ paddingHorizontal: 52, justifyContent: "center", minHeight: 48 });
+  expect(byTestID(r, "release-close")[0]!.props.style).toMatchObject({ position: "absolute", right: 8, height: 44 });
   act(() => r.unmount());
   vi.unstubAllGlobals();
 });

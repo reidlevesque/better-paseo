@@ -5331,9 +5331,8 @@ describe("TaskDetailCards", () => {
       React.createElement(DetailActionBar, { card, theme: LIGHT, language: "zh", strings, onOpen: vi.fn(), ...more });
     const running = await render(bar(sample("sample-running"), { stop: { phase: "idle", onPress: vi.fn() } }));
     expect(texts(hostByTestId(running.root, "detail-action-bar"))).toEqual(["停止", "打开"]);
-    // Open uses the theme's accent outline, while the surface stays unchanged.
     const look = taskTokens(LIGHT).card;
-    expect(flat(hostByTestId(running.root, "detail-bar-open").props.style)).toMatchObject({ backgroundColor: look.background, borderColor: look.primaryBorder, borderWidth: 0.5 });
+    expect(flat(hostByTestId(running.root, "detail-bar-open").props.style)).toMatchObject({ backgroundColor: look.background, borderColor: taskTokens(LIGHT).borderStrong, borderWidth: 0.5 });
     await act(async () => running.unmount());
     renderer = null;
     const card = sample("sample-input");
@@ -5542,7 +5541,7 @@ describe("TaskDetailCards", () => {
     renderer = null;
     const bar = await render(React.createElement(DetailActionBar, { card: subagent, theme: LIGHT, language: "zh", strings: BOARD_STRINGS.zh.sidebar, onOpen }));
     expect(texts(hostByTestId(bar.root, "detail-action-bar"))).toEqual(["打开父任务"]);
-    expect(flat(hostByTestId(bar.root, "detail-bar-open-parent").props.style)).toMatchObject({ borderColor: taskTokens(LIGHT).card.primaryBorder });
+    expect(flat(hostByTestId(bar.root, "detail-bar-open-parent").props.style)).toMatchObject({ borderColor: taskTokens(LIGHT).borderStrong });
     await act(async () => hostByTestId(bar.root, "detail-bar-open-parent").props.onPress());
     expect(onOpen).toHaveBeenLastCalledWith(parentId);
   });
@@ -5566,16 +5565,16 @@ describe("TaskDetailCards", () => {
   });
 
 
-  it.each([["light", LIGHT], ["dark", DARK]] as const)("uses the %s theme accent for detail open actions", async (_name, theme) => {
+  it.each([["light", LIGHT], ["dark", DARK]] as const)("uses the %s neutral foreground and border for detail open actions", async (_name, theme) => {
     const child = { ...sample("sample-child-1"), openTab: false };
-    const colors = taskTokens(theme).card;
+    const tokens = taskTokens(theme);
     const onOpen = vi.fn();
     const desk = await render(details(child, { theme, onOpen, stop: { phase: "idle", onPress() {} } }));
     const check = (button: ReactTestInstance) => {
-      expect(flat(button.props.style)).toMatchObject({ backgroundColor: colors.background, borderColor: colors.primaryBorder });
+      expect(flat(button.props.style)).toMatchObject({ backgroundColor: tokens.card.background, borderColor: tokens.borderStrong });
       const label = button.find((node) => (node.type as unknown) === "Text" && typeof node.props.children === "string");
-      expect(flat(label.props.style).color).toBe(colors.primaryText);
-      for (const icon of button.findAll((node) => (node.type as unknown) === "Icon")) expect(icon.props.color).toBe(colors.primaryText);
+      expect(flat(label.props.style).color).toBe(tokens.foreground);
+      for (const icon of button.findAll((node) => (node.type as unknown) === "Icon")) expect(icon.props.color).toBe(tokens.foreground);
     };
     check(hostByTestId(desk.root, "detail-open"));
     check(hostByTestId(desk.root, "detail-open-parent"));
@@ -6315,6 +6314,16 @@ describe("TaskCardView long-press menu", () => {
     await choose(tree.root, "连同子任务一起停止");
     expect(onStop).toHaveBeenCalledWith(card, { withChildren: true, dialog: true });
     expect(tree.root.findAll((node) => typeof node.type === "string" && node.props.testID === "task-card-menu")).toHaveLength(0);
+  });
+
+  it("places the subtask read action after auto-title before the copy section", () => {
+    const card = sample("sample-running");
+    const sections = cardMenuSections(card, cardStrings("zh"), {
+      copy() {}, children: card.children.length, autoTitle() {},
+      readChildren: { resolve: () => card, press() {} },
+    });
+    expect(sections[0]?.items.map(item => item.key)).toEqual(["auto-title", "read-children"]);
+    expect(sections[1]?.key).toBe("copy");
   });
 
   it.each([false, true])("reads the remaining eligible children of a collapsed card (compact=%s)", async compact => {

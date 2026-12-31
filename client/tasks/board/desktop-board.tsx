@@ -11,13 +11,13 @@ import { LANE_ORDER, LANE_STATUS, hostKeyOf, isHistoryLane, openOnHost, readKey,
 
 import { useReducedMotion } from "../../ui/use-reduced-motion";
 import { holdHostGestures } from "../../ui/hold-host-gestures";
-import { HAIRLINE, MOTION, PANEL_RADIUS, boardPalette } from "./board-style";
+import { HAIRLINE, MOTION, PANEL_RADIUS, boardPalette, usesTouchBoardLayout } from "./board-style";
 import { BoardReleaseNotice } from "./release-notice";
 import { BoardEmptyState } from "./empty-state";
 import { LANE_EMPTY_ICON } from "./strings";
 import { LANE_SCROLLBAR_WIDTH, laneScrollProps, useLaneScrollbar } from "./lane-scrollbar";
 import { followPointer, ResizeLine, resizeHandleProps, setResizing, useResizeLine } from "../../ui/resize-line";
-import { liftStyle, surfaceLift } from "../cards/surface-lift";
+import { surfaceLift } from "../cards/surface-lift";
 import { BoardNoticeBanner, CardCell, HoverPressable, LaneFilterHint, LoadMoreRow, NewCardsDot, NewCardsPill, RaiseCell, RaisableCell, RaisedCellKey, RollingCount, SkeletonCard, VerticalLabel, laneHue, useBreathing, useFreshIds, useTap } from "./board-parts";
 import { CollapsedArrivalMarker, createCollapsedArrivals, useCollapsedArrivals, type CollapsedArrivals } from "./collapsed-arrivals";
 import { pillDirection, useSeenCards, useTrackNewCards, useUnseenCards } from "./new-cards";
@@ -84,6 +84,11 @@ const Separator = () => <View style={{ height: 12 }} />;
  */
 /** The sidebar column's side insets: its resize handle at the left, room for the scroll bar at the right. */
 const COLUMN_PAD = { web: { left: 12, right: 16 }, native: { left: 14, right: 14 - SIDEBAR.gap } } as const;
+const laneHeaderButtonStyle = () => ({
+  width: 24, height: 24, borderRadius: 12,
+  alignItems: "center" as const, justifyContent: "center" as const,
+  backgroundColor: "transparent",
+});
 const LANE_PAD = Platform.OS === "web" ? { paddingLeft: 8, paddingRight: 4 } : { paddingHorizontal: 8 };
 const SKELETON_PAD = Platform.OS === "web" ? { paddingLeft: 8, paddingRight: 4 + LANE_SCROLLBAR_WIDTH } : { paddingHorizontal: 8 };
 
@@ -178,7 +183,7 @@ export function DesktopBoard(props: {
   useLaneScrollbar(theme);
   useResizeLine(theme.colors.foreground);
 
-  const { collapsedState, setCollapsed, deadlines } = useLaneCollapse(board);
+  const { collapsedState, setCollapsed, deadlines, finishWaiting } = useLaneCollapse(board);
   // A folded archived lane stays remembered while the lane is off, but takes no room.
   const collapsed = useMemo(() => collapsedState.filter((id) => laneOrder.includes(id)), [collapsedState, laneOrder]);
   const shapes = useMemo<LaneShape[]>(
@@ -235,7 +240,7 @@ export function DesktopBoard(props: {
   // or the switch. A click or tap outside, Esc or the switch puts it away;
   // the remembered open state stays the wide board's. Selecting a card
   // also shows a closed sidebar for the moment, as a floating panel.
-  const touch = Platform.OS !== "web";
+  const touch = usesTouchBoardLayout();
   const sidebarMin = touch ? TABLET_SIDEBAR.min : SIDEBAR.min;
   const [preference, setPreferenceState] = useState<SidebarPreference>(readSidebarPreference);
   const setPreference = useCallback((update: (current: SidebarPreference) => SidebarPreference) => {
@@ -769,6 +774,15 @@ export function DesktopBoard(props: {
   const selectedLane = selection.id === null ? null : findCard(shownLanes, selection.id, selection.host ?? null, selection.subagentParentId ?? null)?.lane;
   // Filters, sort and search are the user's: lanes that change with them take their new order at once.
   const motion = useLaneMotion(shownLanes, { enabled: board.visible && tasks.ready && !reduced, scope: board.scope, flights: true, churnLimit: LANE_CHURN_LIMIT });
+  // useLaneMotion has now measured and started this commit's flights.
+  useLayoutEffect(() => {
+    if (!finishWaiting) return;
+    const check = () => {
+      if (!motion.ghosts().length) finishWaiting();
+    };
+    check();
+    return motion.subscribe(check);
+  }, [motion, finishWaiting, shownLanes]);
   useTrackNewCards(board.hostId, shownLanes, tasks.ready);
   const [arrivals] = useState(createCollapsedArrivals);
   useEffect(() => {
@@ -1329,11 +1343,13 @@ function SidebarColumn(props: {
     </View>
   );
   if (!props.open && (!mounted || reduced)) return null;
-  const width = Platform.OS !== "web" && dragging ? liveWidth : props.width;
+  const touch = usesTouchBoardLayout();
+  const gutter = touch ? 0 : SIDEBAR.gap;
+  const width = Platform.OS !== "web" && dragging ? (touch ? liveWidth : Animated.add(liveWidth, gutter)) : props.width + gutter;
   const slotWidth = Platform.OS === "web"
     ? reduced ? props.width + SIDEBAR.gap : progress.interpolate({ inputRange: [0, 1], outputRange: [0, props.width + SIDEBAR.gap] })
     : !props.open ? 0 : dragging ? Animated.add(liveWidth, SIDEBAR.gap) : props.width + SIDEBAR.gap;
-  const pad = Platform.OS === "web" ? COLUMN_PAD.web : COLUMN_PAD.native;
+  const pad = touch ? COLUMN_PAD.native : COLUMN_PAD.web;
   const panel = (
     <Animated.View
       ref={panelRef}
@@ -1342,15 +1358,15 @@ function SidebarColumn(props: {
         position: "absolute",
         top: 0,
         bottom: 0,
-        right: Platform.OS === "web" ? 0 : SIDEBAR.gap,
-        width: Platform.OS === "web" ? props.width + SIDEBAR.gap : width,
+        right: touch ? SIDEBAR.gap : 0,
+        width,
         // Cover the board's right edge without moving or widening the cards.
         paddingLeft: pad.left,
         paddingRight: pad.right,
         paddingTop: 4,
         paddingBottom: 12 + (props.bottomInset ?? 0),
         minHeight: 0,
-        ...(Platform.OS === "web" ? sidebarSurface(props.theme.colors.surface0, taskTokens(props.theme).isDark) : { backgroundColor: props.theme.colors.surface0 }),
+        ...(!touch ? sidebarSurface(props.theme.colors.surface0, taskTokens(props.theme).isDark) : { backgroundColor: props.theme.colors.surface0 }),
         zIndex: 1,
         ...(Platform.OS === "web" ? {
           opacity: 1,
@@ -1358,7 +1374,7 @@ function SidebarColumn(props: {
         } : null),
       }}
     >
-      {Platform.OS !== "web" ? <TabletSidebarEdge border={dragging ? props.theme.colors.accent : props.theme.colors.border} surface={props.theme.colors.surface0}
+      {touch ? <TabletSidebarEdge border={dragging ? props.theme.colors.accent : props.theme.colors.border} surface={props.theme.colors.surface0}
         isDark={taskTokens(props.theme).isDark} shadow testID="tasks-sidebar" /> : null}
       {handle}
       {/* A file the details open covers the column edge to edge; the handle stays above it. */}
@@ -1957,15 +1973,8 @@ function DesktopLaneView(props: DesktopLaneProps) {
             onPress={markReadTap.tap(() => {
               for (const card of readableCards) cardActions(card, callbacks).onRead?.(card);
             })}
-            style={(hovered, pressed) => ({
-              width: 24,
-              height: 24,
-              borderRadius: 6,
-              alignItems: "center",
-              justifyContent: "center",
-              backgroundColor: "transparent",
-              ...liftStyle(() => taskTokens(theme), surfaceLift(hovered, pressed)),
-            })}
+            panelBackground={palette.panel}
+            style={laneHeaderButtonStyle}
           >
             <Icon name="CheckCheck" size={14} color={colors.foregroundMuted} />
           </HoverPressable>
@@ -1976,15 +1985,8 @@ function DesktopLaneView(props: DesktopLaneProps) {
           {...tipProps(strings.collapseTip)}
           {...collapseTap.pressIn}
           onPress={collapseTap.tap(props.onToggle)}
-          style={(hovered, pressed) => ({
-            width: 24,
-            height: 24,
-            borderRadius: 6,
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: "transparent",
-            ...liftStyle(() => taskTokens(theme), surfaceLift(hovered, pressed)),
-          })}
+          panelBackground={palette.panel}
+          style={laneHeaderButtonStyle}
         >
           <Icon name="FoldHorizontal" size={14} color={colors.foregroundMuted} />
         </HoverPressable>

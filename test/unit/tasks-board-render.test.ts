@@ -245,6 +245,8 @@ import { HOST_FONT, HOST_LINE } from "../../client/tasks/type-ramp";
 import { MOTION } from "../../client/tasks/board/board-style";
 import { ACTIVE_LANE_ORDER as LANE_ORDER, type TaskCard } from "../../client/tasks/model";
 import { BrandMark, DetailActionBar, PiMark, TagMark, TaskCardView, TaskDetailCards, taskTokens } from "../../client/tasks/cards";
+import { boardPalette } from "../../client/tasks/board/board-style";
+import { mix } from "../../client/components/theme-tokens";
 import { hoverFill } from "../../client/tasks/hover-fill";
 import { deviceTasksStore } from "../../client/tasks/device-preferences";
 import { DEFAULT_TASKS_SETTINGS as STOCK_SETTINGS } from "../../shared/tasks-settings";
@@ -898,6 +900,20 @@ describe("Tasks search coverage and centred toolbar", () => {
   afterEach(() => {
     vi.mocked(Animated.timing).mockRestore();
     vi.mocked(Animated.Value).mockRestore();
+  });
+
+  it.each(["macos", "linux"])("uses the desktop toolbar and floating detail column on %s", async (os) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+    writeSidebarPreference({ open: false, width: 380 });
+    await act(async () => { renderer = TestRenderer.create(screen(false)); });
+    layOut(1600);
+    expect(hostsById("desktop-toolbar")).toHaveLength(1);
+    expect(hostsById("tablet-view")).toHaveLength(0);
+    const card = cards()[0]!;
+    await act(async () => { card.props.onSelect(card.props.card); });
+    expect(hostsById("sidebar-floating")).toHaveLength(1);
+    expect(hostsById("sidebar-resize")).toHaveLength(1);
+    expect(hostsById("floating-sidebar-resize")).toHaveLength(0);
   });
 
   it.each([600, 800, 959].flatMap((width) => ([14, 21] as const).filter((base) => width > 600 || base === 14).flatMap((base) => (["en", "zh"] as const).map((language) => ({ width, base, language })))))
@@ -2214,6 +2230,47 @@ describe("Tasks board, desktop", () => {
       expect(hostsById("lane-header-needs_input")).toHaveLength(1);
     } finally {
       Object.assign(handle, { lanes, error, settled });
+    }
+  });
+
+  it.each([false, true])("keeps an emptied lane open until both cards land (refilled=%s)", async (refilled) => {
+    const handle = (data as unknown as { __handle: data.TasksHandle }).__handle;
+    const original = handle.lanes;
+    const first = original.done.cards[0]!;
+    const second = { ...first, id: "second-flight" };
+    const departing = [first, second];
+    const box = { left: 0, top: 0, width: 300, height: 300 };
+    const node = {
+      ownerDocument: { defaultView: {} }, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+      getBoundingClientRect: () => box, getScrollableNode: () => node,
+    };
+    try {
+      handle.lanes = { ...original, done: { ...original.done, cards: departing } };
+      act(() => { renderer = TestRenderer.create(screen(false), { createNodeMock: () => node }); });
+      layOut(1600);
+      await act(async () => { hostsById("auto-collapse-empty-lanes")[0]!.props.onPress(); });
+      handle.lanes = {
+        ...original, done: { ...original.done, cards: [] },
+        review: { ...original.review, cards: [...original.review.cards, ...departing.map((card) => ({ ...card, lane: "review" as const }))] },
+      };
+      await act(async () => renderer!.update(screen(false)));
+      const motion: ReturnType<typeof createLaneMotionStore> = renderer!.root.findByType(LaneMotionLayer).props.store;
+      const flights = motion.ghosts().filter((ghost) => departing.some((card) => card.id === ghost.card.id));
+      expect(flights).toHaveLength(2);
+      const expanded = () => hostsById("lane-header-done").length;
+      expect(expanded()).toBe(1);
+      act(() => motion.finish(flights[0]!.key));
+      act(() => { vi.advanceTimersByTime(32); });
+      expect(expanded()).toBe(1);
+      if (refilled) {
+        handle.lanes = { ...handle.lanes, done: { ...original.done, cards: [{ ...first, id: "new-arrival" }] } };
+        await act(async () => renderer!.update(screen(false)));
+      }
+      act(() => motion.finish(flights[1]!.key));
+      act(() => { vi.advanceTimersByTime(32); });
+      expect(expanded()).toBe(refilled ? 1 : 0);
+    } finally {
+      handle.lanes = original;
     }
   });
 
@@ -11885,7 +11942,17 @@ describe("the host filter on the desktop bar", () => {
       layOut(1600);
       await act(async () => { await vi.advanceTimersByTimeAsync(50); });
       const button = renderer!.root.find(node => (node.type as unknown) === "Pressable" && node.props.accessibilityLabel === BOARD_STRINGS.en.markFilteredRead);
-      expect(hostsById("lane-header-review")[0]!.props.disabled).toBeFalsy();
+      const header = hostsById("lane-header-review")[0]!;
+      expect(header.props.disabled).toBeFalsy();
+      const collapse = header.find(node => (node.type as unknown) === "Pressable" && node.props.accessibilityLabel === BOARD_STRINGS.en.collapse);
+      for (const control of [button, collapse]) {
+        act(() => control.props.onHoverIn());
+        const face = StyleSheet.flatten(control.props.style);
+        expect(face.borderRadius).toBe(face.width / 2);
+        expect(face.backgroundColor).toBe(mix(boardPalette(theme).panel, taskTokens(theme).foreground, 0.10));
+        act(() => control.props.onHoverOut());
+        expect(StyleSheet.flatten(control.props.style).backgroundColor).toBe("transparent");
+      }
       await act(async () => { button.props.onPress(); button.props.onPress(); });
       expect(sent.mock.calls).toEqual([[["sample-unread"]]]);
     } finally {
