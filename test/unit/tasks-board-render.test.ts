@@ -1885,7 +1885,7 @@ describe("Tasks board, desktop", () => {
       // A card's title and a lane's name read at the host's list-row step, a step over the meta row and pills.
       expect(font(title)).toBe(Math.round(14 * base / 14));
       expect(StyleSheet.flatten(title.props.style).lineHeight).toBe(Math.round(20 * base / 14));
-      const laneHeader = renderer!.root.find((node) => (node.type as unknown) === "Pressable" && node.props.testID === "lane-header-running");
+      const laneHeader = hostsById("lane-header-running")[0]!;
       expect(font(laneHeader.findAll((node) => (node.type as unknown) === "Text")[0]!)).toBe(Math.round(14 * base / 14));
       const pill = renderer!.root.findAll((node) => (node.type as unknown) === "Pressable" && node.props.testID === "pill-model")[0]!;
       expect(StyleSheet.flatten(pill.props.style).height).toBe(Math.round(20 * Math.max(1, base / 14)));
@@ -6840,7 +6840,7 @@ describe("Tasks board, toolbar tips", () => {
       removeEventListener: (type: string) => listeners.delete(type),
     };
     const mark = (text: string, box: { left: number; top: number; width: number; height: number }) => {
-      const element = { isConnected: true, getAttribute: (name: string) => (name === "data-bctip" ? text : null), getBoundingClientRect: () => box, closest: () => element };
+      const element = { isConnected: true, matches: (selector: string) => selector === ":hover", getAttribute: (name: string) => (name === "data-bctip" ? text : null), getBoundingClientRect: () => box, closest: () => element };
       return element;
     };
     act(() => {
@@ -6850,11 +6850,12 @@ describe("Tasks board, toolbar tips", () => {
     });
     layOut(1600);
     const tip = () => hostsById("board-tip");
-    act(() => listeners.get("pointerover")!({ pointerType: "mouse", target: mark("Lane width", { left: 1700, top: 100, width: 80, height: 28 }) }));
+    act(() => listeners.get("pointerover")!({ pointerType: "mouse", target: mark(BOARD_STRINGS.en.markFilteredRead, { left: 1700, top: 100, width: 80, height: 28 }) }));
+    act(() => listeners.get("scroll")!({}));
     act(() => { vi.advanceTimersByTime(399); });
     expect(tip()).toHaveLength(0);
     act(() => { vi.advanceTimersByTime(1); });
-    expect(textOf(tip()[0]!)).toBe("Lane width");
+    expect(textOf(tip()[0]!)).toBe(BOARD_STRINGS.en.markFilteredRead);
     // Below the button, ending at its right edge: the bar's right end keeps it on the board.
     expect(StyleSheet.flatten(tip()[0]!.props.style)).toMatchObject({ top: 92, right: 20, zIndex: 40 });
     act(() => listeners.get("pointerdown")!({}));
@@ -11488,63 +11489,6 @@ describe("the host filter on the desktop bar", () => {
     expect(cancel).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["web", "ios", "android"])("confirms remote host focus on %s before opening", async (os) => {
-    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
-    const phone = os !== "web";
-    const workspace = makeWorkspace({ id: "focus-workspace" });
-    const agent = makeAgent({ id: "shared-focus", workspaceId: workspace.id, title: "Remote", status: "running" });
-    const other = createFakePaseo({ agents: [agent], workspaces: [workspace] });
-    host.liveTasks = createFakePaseo({ agents: [agent], workspaces: [workspace] }).paseo;
-    setHostsApiForTests({
-      useHosts: () => [{ serverId: "host-1", label: "Local", status: "online" }, { serverId: "studio", label: "Studio", status: "online" }],
-      getPaseoClient: () => other.paseo,
-    });
-    const view = (target: string, supportsFocusHost: boolean) => React.cloneElement(screen(phone, { host: target }), {
-      navigation: { openAgent, openWorkspace: vi.fn(), supportsFocusHost },
-    } as never);
-    const row = () => cards().find((node) => node.props.card.id === agent.id)!;
-    const settle = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(800); }); };
-    await act(async () => { renderer = TestRenderer.create(view("studio", false)); });
-    layOut(phone ? 390 : 2400);
-    await settle();
-    expect(row().props.onFocusHost).toBeUndefined();
-    await act(async () => { renderer!.update(view("studio", true)); });
-    const card = row().props.card;
-    const focus = row().props.onFocusHost;
-    expect(card.host.id).toBe("studio");
-    if (phone) {
-      const alert = vi.mocked(Alert.alert);
-      act(() => focus(card));
-      expect(openAgent).not.toHaveBeenCalled();
-      const [title, message, buttons] = alert.mock.calls.at(-1)!;
-      expect(title).toContain("Studio");
-      expect(message).toContain("project and label");
-      expect(buttons![0]).toMatchObject({ style: "cancel" });
-      act(() => { buttons![1]!.onPress!(); });
-      expect(openAgent.mock.calls).toEqual([[{ agentId: agent.id, serverId: "studio", focusHost: true }]]);
-      return;
-    }
-    const ask = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-    vi.stubGlobal("paseoDesktop", { dialog: { ask } });
-    try {
-      await act(async () => { focus(card); });
-      expect(ask).toHaveBeenCalledWith(expect.stringContaining("project and label"), expect.objectContaining({ title: expect.stringContaining("Studio") }));
-      expect(openAgent).not.toHaveBeenCalled();
-      await act(async () => { focus(card); });
-      expect(openAgent.mock.calls).toEqual([[{ agentId: agent.id, serverId: "studio", focusHost: true }]]);
-      let finish!: (value: boolean) => void;
-      ask.mockImplementationOnce(() => new Promise<boolean>((resolve) => { finish = resolve; }));
-      act(() => focus(card));
-      await act(async () => { renderer!.update(view("host-1", true)); });
-      await settle();
-      expect(row().props.card.host).toBeUndefined();
-      await act(async () => { finish(true); });
-      expect(openAgent).toHaveBeenCalledOnce();
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
   it("unarchives the pressed host's copy, even when the board's own CLI is unavailable", async () => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
     const at = new Date(Date.now() - 60_000).toISOString();
@@ -11841,6 +11785,49 @@ describe("the host filter on the desktop bar", () => {
     expect(textOf(menuOption("Studio"))).toBe("Studio1");
   });
 
+  it.each([false, true])("routes a parent's readable children by kind on the board (phone=%s)", async phone => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = phone ? "android" : "web";
+    const handle = (data as unknown as { __handle: data.TasksHandle }).__handle;
+    const base = handle.byId.get("sample-running")!;
+    const agent = { ...handle.byId.get("sample-child-1")!, lane: "review" as const, status: "unread" as const, readable: true };
+    const row = { ...base.children[0]!, lane: agent.lane, status: agent.status, timing: agent.timing };
+    const provider = { ...row, kind: "provider" as const };
+    const parent = { ...base, children: [row, provider, base.children[2]!] };
+    const byId = new Map(handle.byId).set(agent.id, agent).set(parent.id, parent);
+    const lanes = { ...handle.lanes, running: { ...handle.lanes.running,
+      cards: handle.lanes.running.cards.filter(card => card.id !== agent.id).map(card => card.id === parent.id ? parent : card) },
+      review: { ...handle.lanes.review, cards: [...handle.lanes.review.cards, agent] } };
+    const tasks = vi.spyOn(data, "useTasks").mockReturnValue({ ...handle, byId, lanes });
+    const sent = vi.fn();
+    host.rpc = async (name, input) => {
+      if (name === "tasks.capabilities") return { stop: true, read: true };
+      if (name === "tasks.availability") return { entries: (input as { agentIds: string[] }).agentIds.map(agentId => ({ agentId, availability: { issue: null, blocked: {} } })) };
+      if (name === "tasks.read" || name === "tasks.read-subagent") sent(name, input);
+      return { ok: true, error: null };
+    };
+    try {
+      await act(async () => { renderer = TestRenderer.create(screen(phone)); });
+      layOut(phone ? 390 : 1600);
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      const props = cards().find(node => node.props.card.id === parent.id)!.props;
+      const resolve = props.readableChild;
+      expect(resolve(parent, provider)?.subagent).toBeTruthy();
+      expect(resolve(parent, { ...provider, timing: { ...agent.timing, updatedAt: "2000-01-01T00:00:00Z" } })).toBeUndefined();
+      expect(resolve(parent, parent.children[2]!)).toBeUndefined();
+      await act(async () => {
+        for (const childRow of [row, provider, row, provider]) {
+          const child = resolve(parent, childRow);
+          if (child) props.onRead(child);
+        }
+      });
+      expect(sent).toHaveBeenCalledTimes(2);
+      expect(sent).toHaveBeenCalledWith("tasks.read", expect.objectContaining({ agentIds: [agent.id] }));
+      expect(sent).toHaveBeenCalledWith("tasks.read-subagent", { parentAgentId: parent.id, id: agent.id, updatedAt: agent.timing.updatedAt });
+    } finally {
+      tasks.mockRestore();
+    }
+  });
+
   it("blocks conflicting child writes while checking whether its parent can be marked read", async () => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
     const handle = (data as unknown as { __handle: data.TasksHandle }).__handle;
@@ -11877,6 +11864,34 @@ describe("the host filter on the desktop bar", () => {
     expect(writes).toHaveBeenCalledWith("tasks.read");
     await act(async () => board().unread.press(child));
     expect(writes).toHaveBeenLastCalledWith("tasks.unread-subagent");
+  });
+
+  it("marks only filtered review cards once when the lane button is pressed twice", async () => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
+    const handle = (data as unknown as { __handle: { lanes: Record<string, { cards: TaskCard[] }>; byId: Map<string, TaskCard> } }).__handle;
+    const review = handle.lanes.review!;
+    const saved = review.cards;
+    const sent = vi.fn();
+    host.rpc = async (name, input) => {
+      if (name === "tasks.capabilities") return { stop: true, read: true };
+      if (name === "tasks.availability") return { entries: (input as { agentIds: string[] }).agentIds.map(agentId => ({ agentId, availability: { issue: null, blocked: {} } })) };
+      if (name === "tasks.read") sent((input as { agentIds: string[] }).agentIds);
+      return { ok: false, error: "Test response" };
+    };
+    try {
+      review.cards = saved.map(card => ({ ...card, readable: true }));
+      for (const card of review.cards) handle.byId.set(card.id, card);
+      await act(async () => { renderer = TestRenderer.create(screen(false, { label: "docs" })); });
+      layOut(1600);
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      const button = renderer!.root.find(node => (node.type as unknown) === "Pressable" && node.props.accessibilityLabel === BOARD_STRINGS.en.markFilteredRead);
+      expect(hostsById("lane-header-review")[0]!.props.disabled).toBeFalsy();
+      await act(async () => { button.props.onPress(); button.props.onPress(); });
+      expect(sent.mock.calls).toEqual([[["sample-unread"]]]);
+    } finally {
+      review.cards = saved;
+      for (const card of saved) handle.byId.set(card.id, card);
+    }
   });
 
   it("marks a provider failure read from details without looking for a daemon child", async () => {

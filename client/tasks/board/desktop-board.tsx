@@ -5,7 +5,9 @@ import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { TaskText as Text, HOST_FONT as F, HOST_LINE, laneTitle, TasksTypography, TasksTypographyScale, useTasksFontScale, taskControlHeight } from "../typography";
 import { StatusIcon, taskTokens, type CardCallbacks } from "../cards";
-import { LANE_ORDER, LANE_STATUS, hostKeyOf, isHistoryLane, openOnHost, searchMessageKey, taskKey, taskKeyOn, type LaneId, type LaneModel, type TaskCard, type TaskHost } from "../model";
+import { cardActions } from "../actions/card-actions";
+import { taskOperationIssue } from "../availability";
+import { LANE_ORDER, LANE_STATUS, hostKeyOf, isHistoryLane, openOnHost, readKey, searchMessageKey, searchMessageKeyOn, taskKey, type LaneId, type LaneModel, type TaskCard, type TaskHost } from "../model";
 
 import { useReducedMotion } from "../../ui/use-reduced-motion";
 import { holdHostGestures } from "../../ui/hold-host-gestures";
@@ -148,7 +150,7 @@ function onScrollbar(target: unknown, pageX: number, pageY: number): boolean {
  * or selected card with no menu open. Enter stays the board's Open; H/J/K/L
  * move, so no card row takes them.
  */
-const CARD_MENU_KEYS = new Set(["r", "t", "o", "b", "i", "c", "w", "p", "f", "s", "u", "n", "a"]);
+const CARD_MENU_KEYS = new Set(["r", "t", "o", "b", "i", "c", "w", "p", "f", "s", "u", "m", "n", "a"]);
 
 /** The desktop board (prototype 01): the bars, then four lanes (five with archived) that scroll sideways when they do not fit, and the details sidebar. */
 export function DesktopBoard(props: {
@@ -934,7 +936,7 @@ export function DesktopBoard(props: {
                       callbacks={callbacks}
                       theme={theme}
                       focusIndex={focus?.lane === id ? focus.index : null}
-                      currentId={open && selectedLane === id && selection.id !== null ? (selection.subagentParentId != null ? `${taskKeyOn(selection.id, selection.host ?? null)}\u0000sub\u0000${selection.subagentParentId}` : taskKeyOn(selection.id, selection.host ?? null)) : null}
+                      currentId={open && selectedLane === id && selection.id !== null ? searchMessageKeyOn(selection.id, selection.host ?? null, selection.subagentParentId) : null}
                       listRef={publishList[id]}
                       breathing={breathing}
                       room={laneRoom}
@@ -1839,6 +1841,7 @@ function DesktopLaneView(props: DesktopLaneProps) {
   // Taps that a quick swipe starting on them must not fire (see `useTap`).
   const headerTap = useTap();
   const collapseTap = useTap();
+  const markReadTap = useTap();
   const blankTap = useTap();
   const lastTap = useRef<{ time: number; x: number; y: number } | null>(null);
   const canFold = ready && !lane.loading && !props.collapsed;
@@ -1920,14 +1923,17 @@ function DesktopLaneView(props: DesktopLaneProps) {
     );
   }
 
+  const readableCards = lane.id === "review" && ready ? lane.cards.filter(card =>
+    card.readable && cardActions(card, callbacks).onRead && !taskOperationIssue(card, "read")
+    && !read.pending(readKey(card)) && !(card.subagent && board.subagentArchive.pending(readKey(card))),
+  ) : [];
+  const Header = Platform.OS === "web" ? View : Pressable;
   const loadingFirst = !ready || !drawn || (lane.initialLoading && count === 0);
   return clip(
     <View style={{ width: props.width, minHeight: 0, borderRadius: PANEL_RADIUS, overflow: "hidden" }}>
-      <Pressable
+      <Header
         accessible={false}
-        disabled={Platform.OS === "web"}
-        {...headerTap.pressIn}
-        onPress={headerTap.tap(props.onBlank)}
+        {...(Platform.OS === "web" ? {} : { ...headerTap.pressIn, onPress: headerTap.tap(props.onBlank) })}
         testID={`lane-header-${lane.id}`}
         style={{ height: taskControlHeight(40, scale), flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 14, paddingRight: 8 }}
       >
@@ -1941,6 +1947,28 @@ function DesktopLaneView(props: DesktopLaneProps) {
         <View style={{ flex: 1 }} />
         {isHistoryLane(lane.id) ? (
           <Text style={{ fontSize: F.sm, color: colors.foregroundMuted }}>{strings.windows[board.params.doneWindow ?? board.defaults.doneWindow]}</Text>
+        ) : null}
+        {readableCards.length > 0 ? (
+          <HoverPressable hoverTheme={theme}
+            accessibilityRole="button"
+            accessibilityLabel={strings.markFilteredRead}
+            {...tipProps(strings.markFilteredRead)}
+            {...markReadTap.pressIn}
+            onPress={markReadTap.tap(() => {
+              for (const card of readableCards) cardActions(card, callbacks).onRead?.(card);
+            })}
+            style={(hovered, pressed) => ({
+              width: 24,
+              height: 24,
+              borderRadius: 6,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: "transparent",
+              ...liftStyle(() => taskTokens(theme), surfaceLift(hovered, pressed)),
+            })}
+          >
+            <Icon name="CheckCheck" size={14} color={colors.foregroundMuted} />
+          </HoverPressable>
         ) : null}
         <HoverPressable hoverTheme={theme}
           accessibilityRole="button"
@@ -1960,7 +1988,7 @@ function DesktopLaneView(props: DesktopLaneProps) {
         >
           <Icon name="FoldHorizontal" size={14} color={colors.foregroundMuted} />
         </HoverPressable>
-      </Pressable>
+      </Header>
       {loadingFirst ? (
         <View style={{ ...SKELETON_PAD, paddingBottom: 8, gap: 12 }}>
           {[0, 1, 2].map((index) => (

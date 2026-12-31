@@ -2,9 +2,7 @@ import { ownsBoard, canWriteBoard, collaboratorSettings } from "./access";
 import { performanceLog } from "../../debug/metrics";
 import { useHomeDirectory } from "../../state/home-directory";
 import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
-import { Alert, Platform } from "react-native";
-import { confirmDialog } from "../../components/confirm-dialog";
-import { cardStrings } from "../cards/strings";
+import { Platform } from "react-native";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { usePaseo, useSettings } from "@getpaseo/plugin/client";
 import { remotePlugin } from "../actions/card-actions";
@@ -21,7 +19,7 @@ import { cardOnHost } from "../data/all-hosts";
 import { useSearchFirstPrompts, type SearchCoverageControl } from "../data/search-first-prompts";
 import { useSearchConversations } from "../data/search-conversations";
 import { tasksI18nRevision, useTasksLanguage, type TasksLanguage } from "../i18n";
-import { LANE_ORDER, boardLaneOrder, canFocusHost, hostKeyOf, opensInPaseo, openOnHost, readKey, remoteCard, remoteUnarchiveBlocked, searchMessageKey, taskKey, turnRunning, type BoardFilters, type LaneId, type LaneModel, type TaskCard, type TaskHost, type TaskPermission } from "../model";
+import { LANE_ORDER, boardLaneOrder, hostKeyOf, opensInPaseo, openOnHost, readKey, remoteCard, remoteUnarchiveBlocked, searchMessageKey, searchMessageKeyOn, taskKey, turnRunning, type BoardFilters, type LaneId, type LaneModel, type TaskCard, type TaskHost, type TaskPermission } from "../model";
 
 import { useDeviceTasksPreferences } from "../device-preferences";
 import { DEFAULT_CARD_TITLE_LINES, type CardTitleLineCount } from "../device-store";
@@ -48,7 +46,7 @@ import {
 } from "./params";
 import { BOARD_STRINGS, type BoardStrings } from "./strings";
 import { useBoardClock, useBoardVisible } from "./visibility";
-import { useTaskAvailability } from "../availability";
+import { taskOperationIssue, useTaskAvailability } from "../availability";
 import { useSearchHistory } from "./search-history";
 import { taskIssueText } from "../cards/availability-tag";
 import type { TaskOperation } from "../../../shared/task-availability";
@@ -257,10 +255,6 @@ export function restoredStops(
     (out ??= new Set(own)).add(agentId);
   }
   return out ?? own;
-}
-
-function supportsFocusHost(navigation: PluginScreenProps["navigation"]) {
-  return !!navigation && "supportsFocusHost" in navigation && navigation.supportsFocusHost === true;
 }
 
 function errorText(error: unknown): string {
@@ -783,8 +777,7 @@ export function useBoard(
   const cardOn = useCallback((id: string, host: string | null, subagentParentId?: string | null) => {
     const on = (card: TaskCard | undefined) => (card && hostKeyOf(card) === host ? card : undefined);
     if (subagentParentId != null) {
-      const baseKey = host === null ? id : `${host}\u0000${id}`;
-      return subagentCardsRef.current.byExact.get(`${baseKey}\u0000sub\u0000${subagentParentId}`);
+      return subagentCardsRef.current.byExact.get(searchMessageKeyOn(id, host, subagentParentId));
     }
     const realCard = on(historicalParentsRef.current.get(id)) ?? on(byIdRef.current.get(id)) ?? cardOnHost(latest.current.tasks, id, host);
     if (subagentParentId === null) return realCard;
@@ -797,8 +790,7 @@ export function useBoard(
     const cardsSnap = committedCardsRef.current;
     const on = (card: TaskCard | undefined) => (card && hostKeyOf(card) === host ? card : undefined);
     if (subagentParentId !== null) {
-      const baseKey = host === null ? id : `${host}\u0000${id}`;
-      return cardsSnap.subagentCards.byExact.get(`${baseKey}\u0000sub\u0000${subagentParentId}`);
+      return cardsSnap.subagentCards.byExact.get(searchMessageKeyOn(id, host, subagentParentId));
     }
     return on(cardsSnap.historicalParents.get(id)) ?? on(cardsSnap.byId.get(id)) ?? cardOnHost(snap.availability.tasks, id, host);
   }, []);
@@ -837,32 +829,6 @@ export function useBoard(
   const requestProjectIcon = useCallback((projectId: string, card: { host?: TaskHost }) => acting.current.availability.tasks.requestProjectIcon(projectId, card), []);
   const buttonsFor = useCallback((card: TaskCard) => canWriteBoard(card.host) ? buttonsIn(card, language) : NO_BUTTONS, [language]);
   const hasNavigation = props.navigation !== undefined;
-  const focusAvailable = supportsFocusHost(props.navigation);
-  const focusHost = useCallback((card: TaskCard) => {
-    if (!canFocusHost(card)) return;
-    const serverId = card.host.id;
-    const words = cardStrings(latest.current.language);
-    const title = words.focusTitle(card.host.label);
-    const run = () => {
-      // The host filter can change while the confirmation is open.
-      const shown = acting.current.availability.tasks.byId.get(card.id);
-      const navigation = latest.current.props.navigation;
-      if (!mountedRef.current || !shown || !canFocusHost(shown) || shown.host.id !== serverId) return;
-      if (!navigation || !supportsFocusHost(navigation)) return;
-      const target = { agentId: card.id, serverId, focusHost: true };
-      navigation.openAgent(target);
-    };
-    if (Platform.OS !== "web") {
-      Alert.alert(title, words.focusMessage, [
-        { text: words.cancelTitle, style: "cancel" },
-        { text: words.focusConfirm, onPress: run },
-      ]);
-      return;
-    }
-    void confirmDialog({ title, message: words.focusMessage, confirmLabel: words.focusConfirm, cancelLabel: words.cancelTitle })
-      .then((yes) => { if (yes) run(); })
-      .catch((error: unknown) => latest.current.toast.error(errorText(error)));
-  }, []);
   // Drafts and answered questions are kept per client, not per routing: picking hosts in the host filter keeps them, and the open dialog.
   const questionScope = cardApi(boardApi, undefined);
   const questionDialog = useMemo(() => questionDialogStore(questionScope).fork(), [questionScope]);
@@ -936,7 +902,6 @@ export function useBoard(
         void retryFirstPrompt(card);
       },
       onOpen: hasNavigation ? open : undefined,
-      onFocusHost: focusAvailable ? focusHost : undefined,
       // `via`: the host of the card pressed (its subtask row, or its parent link); none for the board's own.
       // When `subagentParentId` is omitted on a subtask/parent reveal, the target is a real Paseo agent (`null`),
       // whereas a provider subagent row passes `subagentParentId: card.id` explicitly!
@@ -957,6 +922,16 @@ export function useBoard(
       onCancelStop: (agentId) => latest.current.stop.cancel(agentId),
       // The server cannot reach the daemon itself: no Mark read either.
       onRead: readAvailable ? pressRead : undefined,
+      readableChild: (parent, row) => {
+        if (remoteCard(parent) && row.kind === "provider") return;
+        const child = committedCardOn(row.id, hostKeyOf(parent), row.kind === "provider" ? parent.id : null);
+        if (!child?.readable || child.parent?.id !== parent.id || taskOperationIssue(child, "read")) return;
+        if (child.subagent && child.timing.updatedAt !== row.timing?.updatedAt) return;
+        const key = readKey(child);
+        if (subagentBusy(key)) return;
+        if (!child.subagent && checkingWritesRef.current.has(writeKey("read", child.id, child.host))) return;
+        return child;
+      },
       onRemoteRead: pressRead,
       onRemoteUnread: pressUnread,
       // A file the plugin keeps: not gated on the daemon, and not a blocked write.
@@ -996,7 +971,7 @@ export function useBoard(
       onFilter: (card, by) => setParams((current) => filterToCard(current, card, latest.current.tasks.workspaces, by)),
       filterState: (card) => cardFilterState(paramsRef.current, card, latest.current.tasks.workspaces),
     }),
-    [writes, hasNavigation, focusAvailable, focusHost, stopAvailable, readAvailable, pressRead, pressUnread, unarchiveAvailable, hostFilterShown, pressUnarchive, open, handlers, setParams, titleUpdates, write, cardById, conversations.status, retryFirstPrompt, questionDialog],
+    [writes, hasNavigation, stopAvailable, readAvailable, pressRead, pressUnread, committedCardOn, subagentBusy, unarchiveAvailable, hostFilterShown, pressUnarchive, open, handlers, setParams, titleUpdates, write, cardById, conversations.status, retryFirstPrompt, questionDialog],
   );
 
   const guardedRead = useMemo(() => ({

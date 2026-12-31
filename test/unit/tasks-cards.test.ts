@@ -3309,22 +3309,14 @@ describe("TaskCardView actions", () => {
     expect(open).toEqual(["打开", "打开父任务", "显示父任务卡片"]);
   });
 
-  it("offers host focus only for an openable online remote main task", () => {
+  it("opens an online remote task directly from the menu", () => {
     const host = { id: "studio", label: "Studio", online: true, local: false };
     const card = { ...sample("sample-running"), host, parent: null };
-    const focusHost = vi.fn();
-    const item = (task: TaskCard, focus: (() => void) | undefined, open = true) =>
-      cardMenuSections(task, cardStrings("zh"), { copy() {}, children: 0, open: open ? vi.fn() : undefined, focusHost: focus })
-        .flatMap((section) => section.items).find((row) => row.key === "focus-host");
-    expect(item(card, focusHost)).toMatchObject({ label: "打开并聚焦主机…", detail: "Studio" });
-    item(card, focusHost)!.onSelect?.();
-    expect(focusHost).toHaveBeenCalledOnce();
-    expect(item(card, undefined)).toBeUndefined();
-    expect(item(card, focusHost, false)).toBeUndefined();
-    for (const change of [{ host: undefined }, { host: { ...host, local: true } }, { host: { ...host, online: false } },
-      { archived: "agent" as const }, { archived: "workspace" as const }, { subagent: { subtitle: null } }, { parent: sample("sample-child-1").parent }]) {
-      expect(item({ ...card, ...change }, focusHost)).toBeUndefined();
-    }
+    const open = vi.fn();
+    const items = cardMenuSections(card, cardStrings("zh"), { copy() {}, children: 0, open })[0]!.items;
+    expect(items.map((item) => item.key)).toEqual(["open"]);
+    items[0]!.onSelect?.();
+    expect(open).toHaveBeenCalledOnce();
   });
 
   it("offers a single children-only menu action instead of an invalid self-stop", () => {
@@ -6323,6 +6315,24 @@ describe("TaskCardView long-press menu", () => {
     await choose(tree.root, "连同子任务一起停止");
     expect(onStop).toHaveBeenCalledWith(card, { withChildren: true, dialog: true });
     expect(tree.root.findAll((node) => typeof node.type === "string" && node.props.testID === "task-card-menu")).toHaveLength(0);
+  });
+
+  it.each([false, true])("reads the remaining eligible children of a collapsed card (compact=%s)", async compact => {
+    const parent = sample("sample-running");
+    const ids = ["first", "second", "already-read", "read-elsewhere"];
+    const card = { ...parent, children: ids.map(id => ({ ...parent.children[0]!, id })) };
+    const unread = new Map(ids.filter(id => id !== "already-read").map(id => [id, { ...sample("sample-done"), id }]));
+    const onRead = vi.fn((child: TaskCard) => { unread.delete(child.id); });
+    const tree = await render(cardElement(card, {
+      compact, subtasksExpanded: false, onRead, readableChild: (_, row) => unread.get(row.id),
+    }));
+    const open = () => hostByTestId(tree.root, `task-card-${card.id}`).props.onLongPress({ nativeEvent: { pageX: 140, pageY: 280 } });
+    await act(async () => open());
+    unread.delete("read-elsewhere");
+    await choose(tree.root, "将子任务标为已读");
+    expect(onRead.mock.calls.map(([child]) => child.id)).toEqual(["first", "second"]);
+    await act(async () => open());
+    expect(rows(tree.root).map(row => row.props.accessibilityLabel)).not.toContain("将子任务标为已读");
   });
 
   it.each([false, true])("copies from the menu and dismisses its surface (compact=%s)", async (compact) => {

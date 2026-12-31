@@ -355,10 +355,6 @@ export function readKey(card: TaskCard): string {
   return card.subagent ? subagentReadKey(card.parent!.id, { id: card.id, updatedAt: card.timing.updatedAt }) : taskKey(card);
 }
 
-export function canFocusHost(card: TaskCard): card is TaskCard & { host: TaskHost } {
-  return !!card.host?.online && !card.host.local && !card.parent && !card.subagent && !card.archived;
-}
-
 /**
  * Another host's archived task whose workspace is archived, missing, or still settling cannot be
  * unarchived from this board: restoring an archived or missing workspace runs through that host's plugin server.
@@ -396,11 +392,14 @@ export function taskKeyOn(agentId: string, host: string | null): string {
  * is only unique per parent agent).
  */
 export function searchMessageKey(card: { id: string; host?: TaskHost; subagent?: unknown; parent?: { id: string } | null }): string {
-  const base = taskKey(card);
-  if (!card.subagent) return base;
-  return `${base}\u0000sub\u0000${card.parent?.id ?? ""}`;
+  return searchMessageKeyOn(card.id, hostKeyOf(card), card.subagent ? card.parent?.id ?? "" : null);
 }
 
+/** The same card identity when a selection outlives the card object. */
+export function searchMessageKeyOn(id: string, host: string | null, subagentParentId?: string | null): string {
+  const base = taskKeyOn(id, host);
+  return subagentParentId == null ? base : `${base}\u0000sub\u0000${subagentParentId}`;
+}
 
 /** Whether two cards (or a card and a question opened on one) are on the same host: the board's own, or the same other one. */
 export function sameHost(a: { host?: TaskHost }, b: { host?: TaskHost }): boolean {

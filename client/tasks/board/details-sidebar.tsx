@@ -13,8 +13,6 @@ import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { tipProps } from "../cards/card-hints";
 import { TaskText as Text, HOST_FONT as F, HOST_LINE, useTasksFontScale, taskControlHeight } from "../typography";
 import { useHover } from "../../ui/use-hover";
-import { useReducedMotion } from "../../ui/use-reduced-motion";
-import { liftStyle, scaleStyle, surfaceLift } from "../cards/surface-lift";
 import { usePressCue } from "../cards/action-pressable";
 import { hoverFill } from "../hover-fill";
 import { HoverControl } from "../hover-control";
@@ -370,12 +368,12 @@ function SidebarCardMenu(props: { board: BoardController; card: TaskCard; theme:
     autoTitle: titleUpdates ? () => titleUpdates.start(card.id) : undefined,
     autoTitlePending: title.state === "running" || titleUpdates?.revealing().has(card.id),
     open: callbacks.onOpen && !card.subagent ? () => openOnHost(card.id, card, callbacks.onOpen) : undefined,
-    focusHost: callbacks.onFocusHost ? () => callbacks.onFocusHost?.(card) : undefined,
     openParent: callbacks.onOpen && parentOpensInPaseo(card) ? () => openParent(card, callbacks.onOpen) : undefined,
     revealParent: card.parent ? () => revealOnHost(card.parent!.id, card, callbacks.onReveal, undefined, null) : undefined,
     stop: canStop && board.stop.phase(taskKey(card)) !== "stopping" ? (withChildren) => callbacks.onStop?.(card, { withChildren, dialog: true }) : undefined,
     children: canStop && card.stoppable ? children : 0,
     childrenOnly: !card.stoppable,
+    readChildren: callbacks.onRead && callbacks.readableChild ? { resolve: callbacks.readableChild, press: callbacks.onRead } : undefined,
     read: !canStop && card.readable && callbacks.onRead && !board.read.pending(readKey(card)) && !(card.subagent && board.subagentArchive.pending(readKey(card))) ? () => callbacks.onRead?.(card) : undefined,
     unread: card.lane === "done" && !card.archived && callbacks.onUnread && !board.unread?.pending(readKey(card)) && !(card.subagent && board.subagentArchive.pending(readKey(card))) ? () => callbacks.onUnread?.(card) : undefined,
     unarchive: card.subagent
@@ -422,7 +420,7 @@ export function useDetailReads(board: BoardController, card: TaskCard | undefine
       version: subagent ? `${subagent.status}|${subagent.timing.updatedAt}` : "",
     },
     // Read by this plugin's server, which knows its own host's agents only.
-    subagent !== undefined && !remoteCard(subagent),
+    board.visible && !preview && subagent !== undefined && !remoteCard(subagent),
   );
   const asking = shown && agent.lane === "needs_input" && agent.permission?.kind === "question" ? agent.permission : null;
   const questionRead = useQuestionContext(paseo, agent?.id ?? "", asking);
@@ -914,9 +912,4 @@ function GroupRowView(props: { row: GroupRow; tokens: TaskTokens; touch: boolean
       <Text style={{ fontSize: F.sm, color: tokens.foregroundMuted, fontVariant: ["tabular-nums"] }}>{row.count}</Text>
     </Pressable>
   );
-}
-
-/** Whether a card is still somewhere the sidebar can show it. */
-export function sidebarCard(board: BoardController, id: string | null): TaskCard | undefined {
-  return id ? board.cardById(id) : undefined;
 }

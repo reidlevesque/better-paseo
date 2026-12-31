@@ -11,7 +11,7 @@ import { TaskText as Text, TasksTypography, HOST_FONT as F, HOST_LINE, useTasksF
 import { getEnhancerPreferences } from "../../preferences";
 import { copiedToast, toolbarLabel } from "../../i18n/toolbar-strings";
 import { COPY_FAILED_MESSAGE } from "../../ui/copy-controller";
-import { canFocusHost, type TaskCard } from "../model";
+import type { TaskCard, TaskChild } from "../model";
 import type { CardFilterKind, CardFilterState } from "../board/filter-options";
 import { cardStrings } from "./strings";
 import { TaskRenameDialog } from "./rename-dialog";
@@ -25,7 +25,6 @@ export const CARD_MENU_WIDTH = 280;
 
 export interface CardMenuActions {
   open?(): void;
-  focusHost?(): void;
   rename?(): void;
   autoTitle?(): void;
   autoTitlePending?: boolean;
@@ -46,6 +45,10 @@ export interface CardMenuActions {
   /** "Stop with subtasks"'s mark, as the card's own stop menu draws it, in the danger colour. */
   stopAllLeading?: ReactNode;
   read?(): void;
+  readChildren?: {
+    resolve(parent: TaskCard, child: TaskChild): TaskCard | undefined;
+    press(child: TaskCard): void;
+  };
   /** A done task: Mark unread, to the left of Archive. */
   unread?(): void;
   /** The menu icon colour. The leading callback is handed the row's fill, not this. */
@@ -83,6 +86,8 @@ export function cardMenuSections(card: TaskCard, strings: ReturnType<typeof card
     ["copy-workspace", strings.copyWorkspace, "Copy workspace name", "Folder", "W", location.workspaceTitle ?? location.workspaceName],
     ["copy-project", strings.copyProject, "Copy project name", "Box", "P", location.projectName],
   ];
+  const readChildren = allowed.read ? given.readChildren : undefined;
+  const childrenToRead = readChildren ? card.children.filter(child => readChildren.resolve(card, child)) : [];
   const stop = actions.stop;
   const filters = actions.filters;
   // Each row's second line names the value it filters to. Labels are not a
@@ -103,9 +108,6 @@ export function cardMenuSections(card: TaskCard, strings: ReturnType<typeof card
       key: "open",
       items: [
         ...(actions.open ? [{ key: "open", label: strings.openTab, icon: "ArrowUpRight", shortcut: "Enter", onSelect: actions.open }] : []),
-        ...(actions.open && actions.focusHost && canFocusHost(card)
-          ? [{ key: "focus-host", label: strings.focusHost, detail: card.host.label, icon: "LocateFixed", onSelect: actions.focusHost }]
-          : []),
         ...(!card.subagent && actions.rename ? [{ key: "rename", label: strings.renameTitle, icon: "Pencil", shortcut: "R", keepOpen: true, onSelect: actions.rename }] : []),
         ...(!card.subagent && actions.autoTitle ? [{ key: "auto-title", label: actions.autoTitlePending ? strings.autoTitlePending : strings.autoTitle, icon: "Sparkles", shortcut: "T", leading: actions.autoTitleLeading, disabled: actions.autoTitlePending, onSelect: actions.autoTitle }] : []),
         ...(actions.openParent ? [{ key: "open-parent", label: strings.openParent, icon: "CornerLeftUp", shortcut: "O", onSelect: actions.openParent }] : []),
@@ -150,6 +152,15 @@ export function cardMenuSections(card: TaskCard, strings: ReturnType<typeof card
             ]
           : []),
         ...(actions.read ? [{ key: "read", label: strings.markRead, icon: "CheckCheck", shortcut: "U", onSelect: actions.read }] : []),
+        ...(readChildren && childrenToRead.length ? [{
+          key: "read-children", label: strings.markChildrenRead, icon: "ListChecks", shortcut: "M",
+          onSelect: () => {
+            for (const row of childrenToRead) {
+              const child = readChildren.resolve(card, row);
+              if (child) readChildren.press(child);
+            }
+          },
+        }] : []),
         // A static node: `leading`'s function is called with the row fill, which would paint this mark as a hole.
         ...(actions.unread ? [{ key: "unread", label: strings.markUnread, shortcut: "N", leading: <UnreadIcon size={MENU.icon} color={actions.iconColor ?? "#737373"} />, onSelect: actions.unread }] : []),
         ...(actions.unarchive ? [{ key: "unarchive", label: strings.details.unarchive, icon: "ArchiveRestore", shortcut: "A", onSelect: actions.unarchive }] : []),
