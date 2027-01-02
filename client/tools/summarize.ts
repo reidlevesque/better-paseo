@@ -14,6 +14,7 @@
  *
  * Pure and table-tested (`test/unit/tool-summarize.test.ts`).
  */
+import { codexApp } from "./mcp-identity";
 import { parseWebLink } from "./web-link";
 import { stripAnsi } from "../copy/content";
 import type { ToolCallView } from "./classify";
@@ -271,6 +272,24 @@ export function keyArgument(input: unknown): string | undefined {
 
 /* ---------------------------------------------------------------- summary */
 
+const APP_ACTIONS = new Map([
+  ["github_add_comment_to_issue", "Comment on PR"],
+  ["github_get_pr_diff", "View diff"],
+  ["github_create_pull_request", "Create PR"],
+  ["github_fetch_commit_workflow_runs", "View workflow runs"],
+  ["github_fetch_file", "Read file"],
+  ["github_get_repo", "View repository"],
+  ["github_get_repo_collaborator_permission", "Check permissions"],
+  ["github_search", "Search"],
+  ["github_search_issues", "Search issues"],
+  ["github_search_prs", "Search PRs"],
+  ["github_get_pr_info", "View PR"],
+  ["gmail_search_emails", "Search mail"],
+  ["gmail_search_email_ids", "Search message IDs"],
+  ["google_calendar_search_events", "Search events"],
+  ["google_calendar_search", "Search events"],
+]);
+
 function capitalize(text: string): string {
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
 }
@@ -406,6 +425,23 @@ function summarizeKind(view: ToolCallView): ToolSummary {
       const server = view.mcp?.server ?? "mcp";
       const tool = view.mcp?.tool ?? view.title;
       pushDuration(meta, view);
+      const app = codexApp(server, tool);
+      if (app && view.mcp) {
+        const args = view.mcp.arguments;
+        const action = APP_ACTIONS.get(app.key) ?? capitalize(tool.slice(app.prefix.length).replace(/_/g, " "));
+        let target: string | undefined;
+        if (app.name === "GitHub") {
+          const repository = args.repo_full_name ?? args.repository_full_name;
+          const repo = typeof repository === "string" ? repository : "";
+          const subject = app.key === "github_fetch_file" ? args.path : args.query;
+          const number = args.pr_number ?? args.issue_number;
+          target = typeof number === "number" ? `${repo}#${number}`
+            : (typeof subject === "string" && firstLine(subject)) || repo;
+        } else if (typeof args.query === "string") {
+          target = firstLine(args.query);
+        }
+        return { verb: clip(`${app.name} · ${action}`, VERB_MAX)!, target: clip(target, TARGET_MAX), meta, tone, translateVerb: true };
+      }
       return {
         verb: clip(`${server} / ${tool}`, VERB_MAX) ?? server,
         target: clip(keyArgument(view.mcp?.arguments ?? view.input), TARGET_MAX),

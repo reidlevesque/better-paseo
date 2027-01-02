@@ -33,6 +33,18 @@ const source = [
 ].join("\n\n");
 
 describe("Codex messages", () => {
+  it.each(["web", "ios", "android"])("shows only the Git operation and directory on %s", platform => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = platform;
+    const text = '::git-stage{cwd="/repo/acme-web/"}\n::git-commit{cwd="C:\\repo\\acme-app"}';
+    const tokens = buildThemeTokens(colors);
+    let tree!: ReturnType<typeof TestRenderer.create>;
+    act(() => { tree = TestRenderer.create(<MarkdownView codexDirectives text={text} tokens={tokens} variant="document" />); });
+    try {
+      const rendered = JSON.stringify(tree.toJSON());
+      for (const label of ["codex-git-stage", "codex-git-commit", "acme-web", "acme-app"]) expect(rendered).toContain(label);
+      expect(rendered).not.toMatch(/repo|::git-|cwd=/);
+    } finally { act(() => tree.unmount()); }
+  });
   it("keeps quoted directives literal and preserves ordinary surrounding text", () => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
     const tokens = buildThemeTokens(colors);
@@ -49,6 +61,73 @@ describe("Codex messages", () => {
       expect(tree.root.findAll((node) => node.props.testID === "codex-browser")).toHaveLength(0);
     } finally { act(() => tree.unmount()); }
   });
+  it("shows the pie total and updates the share when selecting a long legend entry", () => {
+    const content = { chartType: "pie", meta: { title: "Channels" }, nameKey: "channel", valueKey: "count",
+      series: [{ dataKey: "count" }], data: [{ channel: "A", count: 10 }, { channel: "Long channel name", count: 30 }] };
+    const text = "【genui|" + JSON.stringify({ charts_widget_v2: { content } }) + "】";
+    let tree!: ReturnType<typeof TestRenderer.create>;
+    act(() => { tree = TestRenderer.create(<MarkdownView codexDirectives text={text} tokens={buildThemeTokens(colors)} variant="document" />); });
+    try {
+      expect(JSON.stringify(tree.toJSON())).toContain("25.0%");
+      expect(tree.root.findAll(n => n.props.children === "40").length).toBeGreaterThan(0);
+      act(() => tree.root.findByProps({ testID: "codex-chart-slice-1" }).props.onPress());
+      expect(JSON.stringify(tree.toJSON())).toContain("75.0%");
+    } finally { act(() => tree.unmount()); }
+  });
+
+  it.each(["web", "ios", "android"])("streams a multi-series chart with selectable rows on %s", platform => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = platform;
+    const tokens = buildThemeTokens(colors);
+    const content = { chartType: "line", meta: { title: "Traffic", footer: "Sample" }, xKey: "day",
+      series: [{ dataKey: "visits", valueFormat: "compact", valuePrefix: "$" }, { dataKey: "change", valueSuffix: "%" }],
+      data: [{ day: "Mon", visits: 1250, change: 42 }, { day: "Tue", visits: 90, change: -12 }] };
+    const text = "Before\n\n\uE200genui\uE202" + JSON.stringify({ charts_widget_v2: { content } }) + "\uE201";
+    const view = (value: string) => <MarkdownView codexDirectives text={value} tokens={tokens} variant="document" streaming />;
+    let tree!: ReturnType<typeof TestRenderer.create>;
+    act(() => { tree = TestRenderer.create(view(text.slice(0, -1))); });
+    try {
+      act(() => tree.update(view(text)));
+      const plot = () => tree.root.findByProps({ testID: "codex-chart-plot" });
+      act(() => plot().parent!.props.onLayout({ nativeEvent: { layout: { width: 240 } } }));
+      const rendered = () => JSON.stringify(tree.toJSON());
+      expect(rendered()).not.toContain("charts_widget_v2");
+      for (const label of ["Before", "Traffic", "Sample", "$90", "-12%", "<svg"]) expect(rendered()).toContain(label);
+      const nativeEvent = platform === "web" ? { offsetX: 8, offsetY: 60 } : { locationX: 8, locationY: 60 };
+      act(() => plot().props.onPress({ nativeEvent }));
+      expect(rendered()).toContain("$1.3K");
+      expect(rendered()).toContain("42%");
+      expect(rendered()).not.toContain("-12%");
+      act(() => tree.root.findByProps({ testID: "codex-chart-data" }).props.onPress());
+      const selected = () => tree.root.findByProps({ testID: "codex-chart-selected-row" }).findAll(n => n.props.children === "Tue");
+      expect(selected()).toHaveLength(0);
+      act(() => plot().props.onPress({ nativeEvent: { offsetX: 232, offsetY: 60, locationX: 232, locationY: 60 } }));
+      expect(selected().length).toBeGreaterThan(0);
+      expect(rendered()).toContain("$1250");
+      expect(rendered()).toContain("42%");
+      expect(rendered()).toContain("-12%");
+    } finally { act(() => tree.unmount()); }
+  });
+
+  it.each(["web", "ios", "android"])("reveals the automation ID on demand and labels the list on %s", (platform) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = platform;
+    const tokens = buildThemeTokens(colors);
+    const text = 'Before\n\n\uE200genui\uE202{"automation":{"id":"Automation_test"}}\uE201\n\n\uE200genui\uE202{"list_automations":{}}\uE201\n\nAfter';
+    const view = (value: string) => <MarkdownView codexDirectives text={value} tokens={tokens} variant="document" streaming />;
+    let tree!: ReturnType<typeof TestRenderer.create>;
+    act(() => { tree = TestRenderer.create(view(text.slice(0, text.indexOf("\uE201")))); });
+    try {
+      act(() => tree.update(view(text)));
+      const rendered = () => JSON.stringify(tree.toJSON());
+      for (const label of ["Before", "ChatGPT", "After"]) expect(rendered()).toContain(label);
+      expect(rendered()).not.toMatch(/genui|list_automations|Automation_test/);
+      const toggle = () => act(() => tree.root.findByProps({ testID: "codex-automation" }).props.onPress());
+      toggle();
+      expect(rendered()).toContain("Automation_test");
+      toggle();
+      expect(rendered()).not.toContain("Automation_test");
+    } finally { act(() => tree.unmount()); }
+  });
+
   it.each(["web", "ios", "android"])("renders a streamed wide visualization as one file card on %s", (platform) => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = platform;
     const tokens = buildThemeTokens(colors);

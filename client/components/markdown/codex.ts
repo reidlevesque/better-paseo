@@ -1,3 +1,4 @@
+import { parseChart, type Chart } from "./codex-chart";
 import type { Token, TokenizerThis } from "../../vendor/marked";
 import { localPath } from "./render/local-path";
 
@@ -16,7 +17,8 @@ export interface CodexFollowup {
 export interface CodexToken {
   type: "codex";
   raw: string;
-  kind: "browser" | "review" | "template" | "citation" | "memory" | "writing" | "followups" | "followup" | "thread";
+  chart?: Chart;
+  kind: "app" | "chart" | "automation" | "automation-list" | "browser" | "git-stage" | "git-commit" | "review" | "template" | "citation" | "memory" | "writing" | "followups" | "followup" | "thread";
   attrs: Record<string, string>;
   body?: string;
   entries?: Array<{ source: string; note: string }>;
@@ -101,7 +103,7 @@ function legacyBody(following: string, allowBlank: boolean): LegacyBody {
 
 /** Whether an append completed an earlier directive or its legacy review body. */
 export function directiveChanged(before: string, after: string): boolean {
-  const prefix = ["::code-comment", "::browser-complete", "::artifact-template", "::created-thread", ":codex-file-citation"]
+  const prefix = ["::code-comment", "::browser-complete", "::artifact-template", "::created-thread", "::git-stage", "::git-commit", ":codex-file-citation"]
     .find((item) => before.startsWith(item + "{"));
   if (!prefix) return false;
   const old = directive(before, prefix);
@@ -293,22 +295,45 @@ function writing(lexer: TokenizerThis["lexer"] | undefined, src: string, indent:
   return { type: "codex", kind: "writing", raw: src.slice(0, bodyStart + end), attrs: parsed.attrs, closed, sections };
 }
 
-function visualization(src: string): CodexToken | undefined {
-  const match = /^\uE200visualize\uE202(\{[^\n\uE201]*\})\uE201(?=[ \t]*(?:\n|$))/.exec(src);
+function widget(src: string): CodexToken | undefined {
+  const match = /^\uE200(visualize|genui)\uE202(\{[^\n\uE201]*\})\uE201(?=[ \t]*(?:\n|$))/.exec(src)
+    ?? /^\u3010(genui)\|(\{[^\n]*\})\u3011(?=[ \t]*(?:\n|$))/.exec(src);
   if (!match) return undefined;
-  let payload: { path?: unknown };
+  let payload: Record<string, unknown>;
   try {
-    payload = JSON.parse(match[1]!);
+    payload = JSON.parse(match[2]!);
   } catch {
     // Malformed directives remain literal Markdown.
     return undefined;
+  }
+  if (match[1] === "genui") {
+    if (Object.keys(payload).length !== 1) return undefined;
+    if ("app_block" in payload) {
+      const app = payload.app_block;
+      if (!app || typeof app !== "object" || !("content" in app)) return;
+      const body = app.content;
+      if (typeof body !== "string" || !/^\s*<[a-z!][\s\S]*>\s*$/i.test(body)) return;
+      return { type: "codex", kind: "app", raw: match[0], attrs: {}, body };
+    }
+    if ("charts_widget_v2" in payload) {
+      const chart = parseChart(payload.charts_widget_v2);
+      return chart ? { type: "codex", kind: "chart", raw: match[0], attrs: {}, chart } : undefined;
+    }
+    const list = payload.list_automations;
+    if (list && typeof list === "object" && !Array.isArray(list) && Object.keys(list).length === 0) {
+      return { type: "codex", kind: "automation-list", raw: match[0], attrs: {} };
+    }
+    const task = payload.automation;
+    if (!task || typeof task !== "object" || !("id" in task) || Object.keys(task).length !== 1) return undefined;
+    if (typeof task.id !== "string" || !/^Automation_[a-zA-Z0-9_-]+$/.test(task.id)) return undefined;
+    return { type: "codex", kind: "automation", raw: match[0], attrs: { id: task.id } };
   }
   const { path } = payload;
   if (typeof path !== "string" || !/^(?:\/|[A-Za-z]:[\\/]).+\.html$/i.test(path) || !codexPath(path)) return undefined;
   return { type: "codex", kind: "citation", raw: match[0], target: "local", attrs: { path, purpose: "output" } };
 }
 
-const BLOCK_START = /(?:^|\n) {0,3}(?:\uE200visualize\uE202\{|::browser-complete\{|::code-comment\{|::artifact-template\{|::created-thread\{|:::writing\{|:codex-file-citation\{|[-*+][ \t]+:codex-followup\[|<oai-mem-citation>)/;
+const BLOCK_START = /(?:^|\n) {0,3}(?:\uE200(?:visualize|genui)\uE202\{|\u3010genui\|\{|::browser-complete\{|::git-(?:stage|commit)\{|::code-comment\{|::artifact-template\{|::created-thread\{|:::writing\{|:codex-file-citation\{|[-*+][ \t]+:codex-followup\[|<oai-mem-citation>)/;
 export function codexBlockStart(src: string): number | undefined {
   const match = BLOCK_START.exec(src);
   return match ? match.index + (match[0].startsWith("\n") ? 1 : 0) : undefined;
@@ -319,7 +344,9 @@ export function codexBlockTokenizer(this: TokenizerThis, src: string): CodexToke
   const text = src.slice(indent.length);
   if (text.startsWith(":::writing{")) return writing(this?.lexer, src, indent);
   if (FOLLOWUP_ITEM.test(src)) return followupList(src);
-  const file = citation(text) ?? visualization(text);
+  const file = citation(text);
+  const marker = widget(text);
+  if (marker) return { ...marker, raw: indent + marker.raw };
   if (file?.attrs.purpose === "output" && /^[ \t]*(?:\n|$)/.test(text.slice(file.raw.length))) {
     return { ...file, raw: indent + file.raw };
   }
@@ -343,10 +370,12 @@ export function codexBlockTokenizer(this: TokenizerThis, src: string): CodexToke
     const token = browserComplete(text, true);
     return token ? { ...token, raw: indent + token.raw } : undefined;
   }
-  for (const [prefix, kind] of [["::code-comment", "review"], ["::artifact-template", "template"], ["::created-thread", "thread"]] as const) {
+  for (const [prefix, kind] of [["::code-comment", "review"], ["::artifact-template", "template"], ["::created-thread", "thread"],
+    ["::git-stage", "git-stage"], ["::git-commit", "git-commit"]] as const) {
     const parsed = directive(text, prefix);
     if (!parsed) continue;
     const attrs = parsed.attrs;
+    if ((kind === "git-stage" || kind === "git-commit") && (!attrs.cwd?.trim() || parsed.raw.includes("\n"))) return undefined;
     if (kind === "thread" && !attrs.threadId && !attrs.clientThreadId) return undefined;
     if (kind === "template" && (!attrs.display_name || !attrs.artifact_kind || !attrs.skill_name)) return undefined;
     if (kind === "review" && !attrs.file) return undefined;
